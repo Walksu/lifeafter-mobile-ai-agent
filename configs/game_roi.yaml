@@ -33,6 +33,13 @@ rois:
     x: 0.915
     y: 0.720
 
+  # Top-left player green HP bar (excluding numeric text on far right)
+  hp_bar:
+    x1: 0.103
+    y1: 0.025
+    x2: 0.195
+    y2: 0.056
+
   # Left floating joystick safe area
   joystick:
     cx: 0.180

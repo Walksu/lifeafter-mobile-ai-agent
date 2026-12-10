@@ -8,11 +8,12 @@
   - 针对安卓真机显式启用 `MinicapStream` 低延迟抓帧（OPPO A96 5G 实测约 41–102 ms/帧，相比框架默认抓图提速 7 倍以上）。
   - `TouchHarness`（[src/control/touch_harness.py](src/control/touch_harness.py)）通过 `contact=0` / `contact=1` 槽位隔离实现左手三段式动态摇杆与右手阻尼转视角并发控制，并在退出或异常时自动全槽位抬起。
 - **快系统 System 1（[src/brain/gather_loop.py](src/brain/gather_loop.py)）**
-  - **小地图朝向解算**（[src/vision/minimap.py](src/vision/minimap.py)）：360° 旋转模板匹配 + 昼夜自适应亮度/饱和度评分，稳定识别固定北向小地图中心的白色朝向箭头。
+  - **小地图朝向解算与防卡死**（[src/vision/minimap.py](src/vision/minimap.py)）：基于 `±45°` 时间连续性局部窗口加速（约 1.1 ms/帧，失败自动全角度兜底），结合固定北向小地图地形环 MAD 检测真位移（免受原地转视角欺骗）。
   - **小地图资源识别**（[src/vision/yolo_openvino.py](src/vision/yolo_openvino.py)）：基于 `YOLOv8n` 训练并导出 OpenVINO IR，支持 Intel Arc GPU / CPU 推理（Arc B580 实测约 2.56 ms/帧）。
-  - **双模式交互**：区分「带 `采集` 按钮的草本/果实（麻、浆果、南瓜等）」与「`等级` 横幅 + 拳头/斧头键砍伐的树木/矿石（柿子树等）」，并结合 `采集中` 读条模板智能等待。
-- **慢系统 System 2（[src/brain/slow_vlm.py](src/brain/slow_vlm.py)、[src/brain/vlm_rescue.py](src/brain/vlm_rescue.py)）**
-  - 快系统遇到卡死或长时间无目标时，通过 MaaFramework `context.override_next` 切往 `SlowVlmRescue`，对接本地 OpenAI 兼容小参数多模态服务（或走安全的确定性绕障兜底）并校验动作前后帧变化。
+  - **双模式采集与受击避险**（[src/vision/hud.py](src/vision/hud.py)）：区分「带 `采集` 按钮的草本/果实」与「`等级` 横幅 + 拳头/斧头键砍伐的树木/矿石（支持 `persimmon_only` 仅采柿子树）」；实时监测左上角血条骤降，受击时立即打断读条并转向疾跑脱战。
+- **确定性 2D 弹窗前置分流 + 慢系统 System 2（[src/brain/dialog_triage.py](src/brain/dialog_triage.py)、[src/brain/slow_vlm.py](src/brain/slow_vlm.py)、[src/brain/vlm_rescue.py](src/brain/vlm_rescue.py)）**
+  - 异常退出先经过 `CheckKnownDialogs` 匹配已知 2D 弹窗模板（`assets/templates/dialogs/` 满包/复活/重连/关闭），未命中再进 `SlowVlmRescue`。
+  - 支持本地 7B 量化 VLM（如 12GB Arc B580 跑 `ui-tars-1.5-7b`）原生 `Action: click/drag/press_back` 语法及 JSON 兜底，并将每次救援后的 0.55s 帧变化率与来源（VLM / 确定性绕障）记录到 `logs/rescue_metrics.jsonl`。
 
 ## 目录结构
 

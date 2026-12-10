@@ -17,14 +17,22 @@ gather:
   chop_use_axe_button: false           # false=main fist button (0.84,0.72); true=quick axe icon (0.855,0.505)
   chop_taps_per_burst: 4               # Taps per burst while tree banner stays visible
   max_session_sec: 180.0
+  minimap_stuck_mad: 2.8               # Minimap terrain-ring MAD threshold over 0.5s (immune to camera turns)
   stuck_wiggle_sec: 4.0
   stuck_rescue_sec: 8.5
   no_target_timeout_sec: 14.0
   gather_hold_ms: 85
   post_gather_wait_sec: 2.2
 
+combat:
+  enable_hp_escape: true               # Break gathering & sprint away when attacked by wolves/infected
+  hp_drop_escape_delta: 0.08           # Trigger flee if HP drops >= 8% within 2s
+  hp_low_threshold: 0.35               # Trigger flee if HP drops below 35%
+  flee_duration_sec: 2.5
+
 vlm:
-  base_url: "http://127.0.0.1:8080/v1" # Local llama.cpp / Ollama / OpenVINO OpenAI-compatible server
-  model: "ui-tars-2b"
+  base_url: "http://127.0.0.1:8080/v1" # Local llama.cpp / Ollama / OpenVINO server (12GB Arc B580 fits 7B Q4)
+  model: "ui-tars-1.5-7b"
+  prompt_style: "ui_tars"              # "ui_tars" native action format (also falls back to JSON)
   timeout_sec: 15.0
   max_consecutive_rescues: 5

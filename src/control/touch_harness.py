@@ -56,11 +56,11 @@ class TouchHarness:
             self.ctrl.post_touch_up(contact=0).wait()
             self._joy_active = False
 
-    def look_delta_deg(self, delta_deg: float) -> bool:
-        """Apply damped horizontal camera turn (contact=1). Returns True if swipe occurred."""
+    def look_delta_deg(self, delta_deg: float) -> float:
+        """Apply damped horizontal camera turn (contact=1). Returns estimated degrees turned."""
         deadzone = float(self.damping["deadzone_deg"])
         if abs(delta_deg) <= deadzone:
-            return False
+            return 0.0
 
         px_per_deg = float(self.calib["px_per_deg"])
         p_gain = float(self.damping["p_gain"])
@@ -86,7 +86,20 @@ class TouchHarness:
             self.ctrl.post_touch_up(contact=1).wait()
 
         time.sleep(self.damping["post_turn_settle_ms"] / 1000.0)
-        return True
+        return float(dx / px_per_deg)
+
+    def flee_sprint(self, jump_roi: dict[str, float] | None = None, duration_sec: float = 2.5) -> None:
+        """Emergency ~165-deg turn + jump + sprint to break enemy/animal aggro."""
+        self.stop_joystick()
+        time.sleep(0.05)
+        for _ in range(3):
+            self.look_delta_deg(85.0)
+            time.sleep(0.04)
+        if jump_roi:
+            self.tap_norm(jump_roi["x"], jump_roi["y"], hold_ms=60)
+        self.set_joystick(0.0, -1.0)
+        time.sleep(max(0.5, duration_sec))
+        self.stop_joystick()
 
     def tap_norm(self, xn: float, yn: float, hold_ms: int = 55) -> None:
         """Tap normalized coordinate on contact=1."""

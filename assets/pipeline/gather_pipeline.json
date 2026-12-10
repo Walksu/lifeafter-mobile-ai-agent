@@ -14,6 +14,17 @@
       "GatherFieldLoop"
     ],
     "on_error": [
+      "CheckKnownDialogs"
+    ]
+  },
+  "CheckKnownDialogs": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "DialogTriage",
+    "next": [
+      "SlowVlmRescue"
+    ],
+    "on_error": [
       "SlowVlmRescue"
     ]
   },

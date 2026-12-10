@@ -1,8 +1,10 @@
-"""System-2 Slow VLM Rescue CustomAction with frame-change verification."""
+"""System-2 Slow VLM Rescue CustomAction with frame-change verification & JSONL metrics."""
 
 from __future__ import annotations
 
+import json
 import time
+from datetime import datetime
 from typing import Any
 
 import cv2
@@ -12,7 +14,10 @@ from maa.custom_action import CustomAction
 
 from src.brain.gather_loop import SessionState
 from src.brain.slow_vlm import LocalVlmClient
+from src.common.io_utils import PROJECT_ROOT
 from src.control.touch_harness import TouchHarness
+
+METRICS_PATH = PROJECT_ROOT / "logs" / "rescue_metrics.jsonl"
 
 
 def _thumb_mad(a: np.ndarray, b: np.ndarray) -> float:
@@ -39,6 +44,27 @@ class SlowVlmRescueAction(CustomAction):
         self.session = session
         self.vlm = vlm
 
+    def _record_metric(
+        self,
+        source: str,
+        action: str,
+        mad: float,
+        succeeded: bool,
+        reason: str,
+    ) -> None:
+        METRICS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": datetime.now().isoformat(timespec="seconds"),
+            "exit_reason": self.session.exit_reason,
+            "source": source,
+            "action": action,
+            "post_mad": round(mad, 3),
+            "effective": succeeded,
+            "reason": reason,
+        }
+        with METRICS_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         ctrl = context.tasker.controller
         touch = TouchHarness(ctrl, self.roi_cfg, self.dev_cfg)
@@ -63,25 +89,48 @@ class SlowVlmRescueAction(CustomAction):
             )
 
             if decision is None:
-                print(f"[SlowVlmRescue] Local VLM offline/unavailable (reason={self.session.exit_reason}); running safe detour.")
+                source = "detour"
+                action_name = "deterministic_detour"
+                reason = "vlm_offline"
+                print(
+                    f"[SlowVlmRescue] Local VLM offline/unavailable (reason={self.session.exit_reason}); running safe detour."
+                )
                 self._deterministic_detour(touch, self.roi_cfg)
             else:
+                source = "vlm"
+                action_name = decision.action
+                reason = decision.reason
                 print(f"[SlowVlmRescue] VLM action={decision.action} reason={decision.reason}")
                 if decision.action == "click":
                     touch.tap_norm(decision.x, decision.y)
                 elif decision.action == "swipe":
                     touch.swipe_norm(decision.x, decision.y, decision.x2, decision.y2)
                 elif decision.action == "back":
-                    ctrl.post_click_key(4).wait()  # Android KEYCODE_BACK
+                    ctrl.post_click_key(4).wait()
                 elif decision.action == "unstuck":
                     self._deterministic_detour(touch, self.roi_cfg)
                 elif decision.action == "wait":
                     time.sleep(1.2)
+                elif decision.action == "done":
+                    context.override_next(argv.node_name, ["StopGatherSafely"])
+                    return CustomAction.RunResult(success=True)
 
             time.sleep(0.55)
+            mad = 0.0
             if ctrl.post_screencap().wait().succeeded:
                 mad = _thumb_mad(frame_before, ctrl.cached_image)
-                print(f"[SlowVlmRescue] Post-action frame MAD={mad:.2f}")
+                print(f"[SlowVlmRescue] source={source} post-action frame MAD={mad:.2f}")
+
+            effective = mad >= 2.0
+            if source == "vlm":
+                self.session.vlm_rescues += 1
+                if effective:
+                    self.session.vlm_successes += 1
+            else:
+                self.session.detour_rescues += 1
+                if effective:
+                    self.session.detour_successes += 1
+            self._record_metric(source, action_name, mad, effective, reason)
 
             context.override_next(argv.node_name, ["GatherFieldLoop"])
             return CustomAction.RunResult(success=True)
@@ -96,7 +145,6 @@ class SlowVlmRescueAction(CustomAction):
         touch.stop_joystick()
         time.sleep(0.08)
 
-        # Two medium swipes (~60 deg each) bypass max_swipe_px_per_step clamping
         for _ in range(2):
             touch.look_delta_deg(85.0)
             time.sleep(0.08)

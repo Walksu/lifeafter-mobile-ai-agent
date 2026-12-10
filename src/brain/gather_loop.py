@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
 import math
 import time
+from collections import deque
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 import cv2
@@ -16,7 +17,8 @@ from maa.custom_action import CustomAction
 from src.common.config import crop_norm_roi
 from src.common.io_utils import PROJECT_ROOT, imread_unicode, imwrite_unicode
 from src.control.touch_harness import TouchHarness
-from src.vision.minimap import angle_diff_deg, detect_player_arrow
+from src.vision.hud import estimate_hp_ratio
+from src.vision.minimap import angle_diff_deg, detect_player_arrow, minimap_terrain_mad, wrap_180
 from src.vision.yolo_openvino import Detection, OpenVinoYoloDetector
 
 TEMPLATES_DIR = PROJECT_ROOT / "assets" / "templates"
@@ -28,6 +30,12 @@ class SessionState:
     gathered_count: int = 0
     consecutive_rescues: int = 0
     last_loop_fps: float = 0.0
+    dialog_triage_hits: int = 0
+    flee_events: int = 0
+    vlm_rescues: int = 0
+    vlm_successes: int = 0
+    detour_rescues: int = 0
+    detour_successes: int = 0
 
 
 def _heuristic_minimap_targets(mm_bgr: np.ndarray) -> list[tuple[float, float, str]]:
@@ -36,12 +44,10 @@ def _heuristic_minimap_targets(mm_bgr: np.ndarray) -> list[tuple[float, float, s
     cx, cy = w * 0.5, h * 0.5
     hsv = cv2.cvtColor(mm_bgr, cv2.COLOR_BGR2HSV)
 
-    # Mask outside center arrow (r > 16px) and inside radar circle (avoiding rim icons)
     yy, xx = np.ogrid[:h, :w]
     dist = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
     ring = (dist >= 16.0) & (dist <= 0.38 * min(h, w))
 
-    # Bright green resource/herb/crop marker hue range (excludes orange quest/building icons)
     green_mask = cv2.inRange(hsv, np.array([30, 75, 120]), np.array([62, 255, 255]))
     blob_u8 = ((green_mask > 0) & ring).astype(np.uint8) * 255
 
@@ -55,7 +61,7 @@ def _heuristic_minimap_targets(mm_bgr: np.ndarray) -> list[tuple[float, float, s
     return targets
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=6)
 def _load_gray_template(name: str) -> np.ndarray | None:
     path = TEMPLATES_DIR / name
     if not path.exists():
@@ -164,7 +170,6 @@ class GatherLoopAction(CustomAction):
         if not candidates:
             return None
 
-        # Ignore markers sitting directly under the center arrow (< 14px) unless no other exists
         far = [c for c in candidates if math.hypot(c[0] - cx, c[1] - cy) >= 14.0]
         pool = far if far else candidates
         return min(pool, key=lambda c: math.hypot(c[0] - cx, c[1] - cy))
@@ -192,20 +197,57 @@ class GatherLoopAction(CustomAction):
                 )
         return None
 
+    def _check_under_attack(
+        self,
+        frame: np.ndarray,
+        now: float,
+        hp_history: deque[tuple[float, float]],
+    ) -> str | None:
+        """Return 'DEAD' or 'UNDER_ATTACK' if HP bar dropped sharply or reached critical low."""
+        ccfg = self.agent_cfg.get("combat", {})
+        if not ccfg.get("enable_hp_escape", True):
+            return None
+        hp_roi = self.roi_cfg["rois"].get("hp_bar")
+        if not hp_roi:
+            return None
+
+        hp = estimate_hp_ratio(frame, hp_roi)
+        if hp is None:
+            return None
+
+        hp_history.append((now, hp))
+        while hp_history and (now - hp_history[0][0]) > 2.0:
+            hp_history.popleft()
+
+        if hp <= 0.05:
+            return "DEAD"
+        peak_recent = max(val for _, val in hp_history)
+        if (peak_recent - hp) >= float(ccfg.get("hp_drop_escape_delta", 0.08)) or hp <= float(
+            ccfg.get("hp_low_threshold", 0.35)
+        ):
+            return "UNDER_ATTACK"
+        return None
+
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
         ctrl = context.tasker.controller
         touch = TouchHarness(ctrl, self.roi_cfg, self.dev_cfg)
         gcfg = self.agent_cfg["gather"]
+        ccfg = self.agent_cfg.get("combat", {})
+
         max_loop_sec = float(gcfg.get("max_session_sec", 180.0))
+        mm_mad_thres = float(gcfg.get("minimap_stuck_mad", 2.8))
         stuck_warn_sec = float(gcfg.get("stuck_wiggle_sec", 4.0))
         stuck_rescue_sec = float(gcfg.get("stuck_rescue_sec", 8.5))
         no_target_sec = float(gcfg.get("no_target_timeout_sec", 14.0))
-        gather_hold_ms = int(gcfg.get("gather_hold_ms", 80))
+        gather_hold_ms = int(gcfg.get("gather_hold_ms", 85))
 
         t_start = time.perf_counter()
         last_move_t = t_start
         last_target_t = t_start
-        prev_thumb: np.ndarray | None = None
+        anchor_mm: np.ndarray | None = None
+        anchor_mm_t = t_start
+        expected_angle: float | None = None
+        hp_history: deque[tuple[float, float]] = deque()
         wiggled = False
         frames = 0
 
@@ -226,17 +268,39 @@ class GatherLoopAction(CustomAction):
                 touch.sync_dimensions(fw, fh)
                 frames += 1
 
-                # Motion check for stuck watchdog (check both full frame and minimap terrain)
+                # 0) Combat / HP-drop check (breaks gathering/walking immediately if attacked)
+                atk_state = self._check_under_attack(frame, now, hp_history)
+                if atk_state == "DEAD":
+                    self.session.exit_reason = "PLAYER_KNOCKED_DOWN"
+                    context.override_next(argv.node_name, ["CheckKnownDialogs"])
+                    return CustomAction.RunResult(success=True)
+                if atk_state == "UNDER_ATTACK":
+                    print("[GatherLoop] HP drop detected! Executing emergency sprint escape...")
+                    self.session.flee_events += 1
+                    touch.flee_sprint(
+                        self.roi_cfg["rois"].get("jump_button"),
+                        duration_sec=float(ccfg.get("flee_duration_sec", 2.5)),
+                    )
+                    hp_history.clear()
+                    expected_angle = None
+                    anchor_mm = None
+                    last_move_t = time.perf_counter()
+                    continue
+
+                # 1) Minimap terrain-ring displacement check over 0.5s window (immune to camera turns)
                 mm_crop, _ = crop_norm_roi(frame, self.roi_cfg["rois"]["minimap"])
-                thumb = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (120, 54), interpolation=cv2.INTER_AREA)
-                if prev_thumb is not None:
-                    mad = float(np.mean(np.abs(thumb.astype(np.int16) - prev_thumb.astype(np.int16))))
-                    if mad >= 1.1:
+                if anchor_mm is None:
+                    anchor_mm = mm_crop.copy()
+                    anchor_mm_t = now
+                elif (now - anchor_mm_t) >= 0.50:
+                    ring_mad = minimap_terrain_mad(anchor_mm, mm_crop)
+                    anchor_mm = mm_crop.copy()
+                    anchor_mm_t = now
+                    if ring_mad >= mm_mad_thres:
                         last_move_t = now
                         wiggled = False
-                prev_thumb = thumb
 
-                # 1) Check pickable '采集' button first (麻 / 浆果 / 南瓜)
+                # 2) Check pickable '采集' button first (麻 / 浆果 / 南瓜)
                 iz_crop, _ = crop_norm_roi(frame, self.roi_cfg["rois"]["interact_zone"])
                 if gcfg.get("enable_pick_crops", True):
                     tap_xy = self._find_interact_tap(iz_crop)
@@ -249,20 +313,23 @@ class GatherLoopAction(CustomAction):
                         self.session.gathered_count += 1
                         self.session.consecutive_rescues = 0
 
-                        # Smart wait while '采集中' progress bar is visible
                         wait_deadline = time.perf_counter() + float(gcfg.get("post_gather_wait_sec", 2.8))
                         time.sleep(0.35)
                         while not context.tasker.stopping and time.perf_counter() < wait_deadline:
                             if ctrl.post_screencap().wait().succeeded:
-                                iz_now, _ = crop_norm_roi(ctrl.cached_image, self.roi_cfg["rois"]["interact_zone"])
+                                f_wait = ctrl.cached_image
+                                if self._check_under_attack(f_wait, time.perf_counter(), hp_history) is not None:
+                                    break
+                                iz_now, _ = crop_norm_roi(f_wait, self.roi_cfg["rois"]["interact_zone"])
                                 if not _is_gathering_in_progress(iz_now):
                                     break
                             time.sleep(0.20)
                         last_move_t = time.perf_counter()
                         last_target_t = last_move_t
+                        anchor_mm = None
                         continue
 
-                # 1b) Check choppable tree/rock banner ('柿子树 等级 1') -> tap fist/axe button
+                # 2b) Check choppable tree/rock banner ('柿子树 等级 1') -> tap fist/axe button
                 persimmon_only = bool(gcfg.get("persimmon_only", False))
                 if gcfg.get("enable_tree_chop", True) and _detect_tree_banner(iz_crop, persimmon_only=persimmon_only):
                     touch.stop_joystick()
@@ -281,10 +348,11 @@ class GatherLoopAction(CustomAction):
                     self.session.consecutive_rescues = 0
                     last_move_t = time.perf_counter()
                     last_target_t = last_move_t
+                    anchor_mm = None
                     continue
 
-                # 2) Minimap arrow + target check
-                arrow = detect_player_arrow(mm_crop)
+                # 3) Minimap arrow (temporal +-45 deg window) + target check
+                arrow = detect_player_arrow(mm_crop, expected_angle_deg=expected_angle, window_deg=45.0)
                 target = self._find_nearest_target(mm_crop)
 
                 if arrow is not None and target is not None:
@@ -295,21 +363,26 @@ class GatherLoopAction(CustomAction):
                     err_deg = angle_diff_deg(target_deg, arrow.angle_deg)
                     if frames % 12 == 1:
                         print(f"[GatherLoop] tracking {cls_name} arrow={arrow.angle_deg:+.0f}° target={target_deg:+.0f}° err={err_deg:+.0f}°")
-                    touch.look_delta_deg(err_deg)
+                    turned_deg = touch.look_delta_deg(err_deg)
+                    expected_angle = wrap_180(arrow.angle_deg + turned_deg)
                     touch.set_joystick(0.0, -1.0)
                 else:
-                    # Roam forward while gently panning so new minimap icons enter radar range
                     touch.set_joystick(0.0, -1.0)
+                    turned_deg = 0.0
                     if frames % 6 == 0:
-                        touch.look_delta_deg(18.0)
+                        turned_deg = touch.look_delta_deg(18.0)
+                    if arrow is not None:
+                        expected_angle = wrap_180(arrow.angle_deg + turned_deg)
+                    else:
+                        expected_angle = None
                     if frames % 10 == 1:
                         print(f"[GatherLoop] roaming (arrow={'ok' if arrow else 'none'}, target={'ok' if target else 'none'})")
                     if (now - last_target_t) >= no_target_sec:
                         self.session.exit_reason = "NO_TARGET_TIMEOUT"
-                        context.override_next(argv.node_name, ["SlowVlmRescue"])
+                        context.override_next(argv.node_name, ["CheckKnownDialogs"])
                         return CustomAction.RunResult(success=True)
 
-                # 3) Stuck watchdog while trying to move (jump + strafe to climb banks/rocks)
+                # 4) Stuck watchdog based on real minimap terrain movement
                 stuck_elapsed = now - last_move_t
                 if stuck_elapsed >= stuck_warn_sec and not wiggled:
                     wiggled = True
@@ -320,7 +393,7 @@ class GatherLoopAction(CustomAction):
                     time.sleep(0.35)
                 elif stuck_elapsed >= stuck_rescue_sec:
                     self.session.exit_reason = "STUCK_OBSTACLE"
-                    context.override_next(argv.node_name, ["SlowVlmRescue"])
+                    context.override_next(argv.node_name, ["CheckKnownDialogs"])
                     return CustomAction.RunResult(success=True)
 
                 self.session.last_loop_fps = frames / max(time.perf_counter() - t_start, 1e-3)

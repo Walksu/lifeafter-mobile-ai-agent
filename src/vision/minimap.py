@@ -1,4 +1,4 @@
-"""Minimap center-arrow heading estimation using rotated template matching."""
+"""Minimap center-arrow heading estimation with temporal windowing & terrain-ring MAD."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def angle_diff_deg(target_deg: float, current_deg: float) -> float:
     return (target_deg - current_deg + 180.0) % 360.0 - 180.0
 
 
-def _wrap_180(deg: float) -> float:
+def wrap_180(deg: float) -> float:
     return (deg + 180.0) % 360.0 - 180.0
 
 
@@ -42,7 +42,6 @@ def _build_rotated_templates(
     center = (tw / 2.0, th / 2.0)
     templates: list[tuple[int, np.ndarray]] = []
     for deg in range(0, 360, step_deg):
-        # Negative angle in cv2 rotates clockwise in image coordinates
         mat = cv2.getRotationMatrix2D(center, -float(deg), 1.0)
         rot = cv2.warpAffine(canon, mat, (tw, th), flags=cv2.INTER_LINEAR)
         rot = (rot > 0.45).astype(np.float32)
@@ -54,13 +53,54 @@ def _build_rotated_templates(
     return tuple(templates)
 
 
+@lru_cache(maxsize=16)
+def _terrain_ring_mask(height: int, width: int) -> np.ndarray:
+    """Boolean mask covering fixed-North terrain ring while excluding center arrow and outer rim."""
+    cy, cx = height * 0.5, width * 0.5
+    yy, xx = np.ogrid[:height, :width]
+    dist = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+    r_base = min(height, width)
+    return (dist >= 0.17 * r_base) & (dist <= 0.42 * r_base)
+
+
+def minimap_terrain_mad(mm_a: np.ndarray, mm_b: np.ndarray) -> float:
+    """Measure terrain displacement on fixed-North minimap ring (immune to in-place camera turns)."""
+    if mm_a.shape != mm_b.shape:
+        return 255.0
+    mask = _terrain_ring_mask(mm_a.shape[0], mm_a.shape[1])
+    ga = cv2.cvtColor(mm_a, cv2.COLOR_BGR2GRAY)[mask].astype(np.int16)
+    gb = cv2.cvtColor(mm_b, cv2.COLOR_BGR2GRAY)[mask].astype(np.int16)
+    return float(np.mean(np.abs(ga - gb)))
+
+
+def _match_candidates(
+    score_map: np.ndarray,
+    candidates: tuple[tuple[int, np.ndarray], ...],
+) -> tuple[float, int, tuple[int, int], tuple[int, int]]:
+    best_score = -1.0
+    best_deg = 0
+    best_loc = (0, 0)
+    best_size = (25, 25)
+    for deg, tmpl in candidates:
+        res = cv2.matchTemplate(score_map, tmpl, cv2.TM_CCOEFF_NORMED)
+        _, max_val, _, max_loc = cv2.minMaxLoc(res)
+        if max_val > best_score:
+            best_score = float(max_val)
+            best_deg = deg
+            best_loc = max_loc
+            best_size = (tmpl.shape[1], tmpl.shape[0])
+    return best_score, best_deg, best_loc, best_size
+
+
 def detect_player_arrow(
     mm_bgr: np.ndarray,
     center_norm: tuple[float, float] = (0.5, 0.5),
     patch_radius_norm: float = 0.14,
     min_confidence: float = 0.45,
+    expected_angle_deg: float | None = None,
+    window_deg: float = 45.0,
 ) -> ArrowEstimate | None:
-    """Detect the white player heading arrow near the center of a fixed-North minimap."""
+    """Detect player arrow using temporal continuity window (+-45 deg) with full-360 fallback."""
     h, w = mm_bgr.shape[:2]
     cx = int(round(center_norm[0] * w))
     cy = int(round(center_norm[1] * h))
@@ -75,28 +115,23 @@ def detect_player_arrow(
     hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV).astype(np.float32)
     v_norm = hsv[:, :, 2] / 255.0
     s_norm = hsv[:, :, 1] / 255.0
-    # Soft whiteness score invariant to day/night brightness shifts
     score_map = np.clip(v_norm * (1.0 - 0.55 * s_norm), 0.0, 1.0)
 
-    templates = _build_rotated_templates()
-    best_score = -1.0
-    best_deg = 0
-    best_loc = (0, 0)
-    best_size = (25, 25)
-
-    for deg, tmpl in templates:
-        res = cv2.matchTemplate(score_map, tmpl, cv2.TM_CCOEFF_NORMED)
-        _, max_val, _, max_loc = cv2.minMaxLoc(res)
-        if max_val > best_score:
-            best_score = float(max_val)
-            best_deg = deg
-            best_loc = max_loc
-            best_size = (tmpl.shape[1], tmpl.shape[0])
+    all_templates = _build_rotated_templates()
+    if expected_angle_deg is not None:
+        windowed = tuple(
+            item for item in all_templates if abs(angle_diff_deg(float(item[0]), expected_angle_deg)) <= window_deg
+        )
+        best_score, best_deg, best_loc, best_size = _match_candidates(score_map, windowed or all_templates)
+        if best_score < min_confidence:
+            best_score, best_deg, best_loc, best_size = _match_candidates(score_map, all_templates)
+    else:
+        best_score, best_deg, best_loc, best_size = _match_candidates(score_map, all_templates)
 
     if best_score < min_confidence:
         return None
 
-    angle = _wrap_180(float(best_deg))
+    angle = wrap_180(float(best_deg))
     acx = x1 + best_loc[0] + best_size[0] // 2
     acy = y1 + best_loc[1] + best_size[1] // 2
     rad = math.radians(angle)

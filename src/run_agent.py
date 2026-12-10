@@ -14,6 +14,7 @@ from maa.resource import Resource
 from maa.tasker import Tasker
 from maa.toolkit import Toolkit
 
+from src.brain.dialog_triage import DialogTriageAction
 from src.brain.gather_loop import GatherLoopAction, SessionState
 from src.brain.slow_vlm import LocalVlmClient
 from src.brain.vlm_rescue import SlowVlmRescueAction
@@ -90,11 +91,13 @@ def main() -> int:
     vlm = LocalVlmClient(
         base_url=vlm_cfg["base_url"],
         model=vlm_cfg["model"],
+        prompt_style=vlm_cfg.get("prompt_style", "ui_tars"),
         timeout_sec=float(vlm_cfg["timeout_sec"]),
     )
     session = SessionState()
 
     gather_action = GatherLoopAction(roi_cfg, dev_cfg, agent_cfg, session, mm_yolo, iz_yolo)
+    triage_action = DialogTriageAction(roi_cfg, dev_cfg, session)
     rescue_action = SlowVlmRescueAction(roi_cfg, dev_cfg, agent_cfg, session, vlm)
 
     res = Resource()
@@ -102,6 +105,7 @@ def main() -> int:
         print(f"[error] Failed to load pipeline from {PIPELINE_DIR}", file=sys.stderr)
         return 1
     assert res.register_custom_action("GatherLoop", gather_action)
+    assert res.register_custom_action("DialogTriage", triage_action)
     assert res.register_custom_action("SlowVlmRescue", rescue_action)
 
     tasker = Tasker()
@@ -149,7 +153,13 @@ def main() -> int:
         from src.common.io_utils import imwrite_unicode
 
         imwrite_unicode(LOG_DIR / "live_end_screen.png", ctrl.cached_image)
-    print(f"[agent] Finished. gathered={session.gathered_count}, succeeded={job.succeeded}")
+    print(
+        f"[agent] Finished. gathered={session.gathered_count}, flees={session.flee_events}, "
+        f"dialog_hits={session.dialog_triage_hits}, "
+        f"vlm={session.vlm_successes}/{session.vlm_rescues}, "
+        f"detour={session.detour_successes}/{session.detour_rescues}, "
+        f"succeeded={job.succeeded}"
+    )
     return 0
 
 
