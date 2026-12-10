@@ -1,0 +1,145 @@
+"""Main entrypoint for the MaaFramework Fast/Slow Dual-System Gathering Agent."""
+
+from __future__ import annotations
+
+import argparse
+import signal
+import sys
+import time
+from pathlib import Path
+
+from maa.controller import AdbController
+from maa.define import MaaAdbInputMethodEnum, MaaAdbScreencapMethodEnum
+from maa.resource import Resource
+from maa.tasker import Tasker
+from maa.toolkit import Toolkit
+
+from src.brain.gather_loop import GatherLoopAction, SessionState
+from src.brain.slow_vlm import LocalVlmClient
+from src.brain.vlm_rescue import SlowVlmRescueAction
+from src.common.config import CONFIG_DIR, DEVICE_CFG_PATH, GAME_ROI_PATH, load_yaml
+from src.common.io_utils import PROJECT_ROOT
+from src.vision.minimap import detect_player_arrow
+from src.vision.yolo_openvino import OpenVinoYoloDetector
+
+ADB_PATH = PROJECT_ROOT / "tools" / "platform-tools" / "adb.exe"
+PIPELINE_DIR = PROJECT_ROOT / "assets" / "pipeline"
+LOG_DIR = PROJECT_ROOT / "logs"
+AGENT_CFG_PATH = CONFIG_DIR / "agent.yaml"
+
+
+def _load_optional_yolo(model_rel: str, classes: list[str], device: str, imgsz: int, conf: float):
+    path = PROJECT_ROOT / model_rel
+    if not path.exists():
+        return None
+    print(f"[agent] Loading OpenVINO model: {path} on {device}")
+    return OpenVinoYoloDetector(path, classes, device=device, imgsz=imgsz, conf_thres=conf)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run LifeAfter Fast/Slow Gathering Agent")
+    parser.add_argument("--dry-run", action="store_true", help="Verify pipeline, models, and 3-frame perception only")
+    args = parser.parse_args()
+
+    roi_cfg = load_yaml(GAME_ROI_PATH)
+    dev_cfg = load_yaml(DEVICE_CFG_PATH)
+    agent_cfg = load_yaml(AGENT_CFG_PATH)
+
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    Toolkit.init_option(LOG_DIR)
+
+    devices = Toolkit.find_adb_devices(specified_adb=ADB_PATH)
+    if not devices:
+        print("[error] No ADB devices found.", file=sys.stderr)
+        return 1
+
+    serial = dev_cfg["device"].get("serial")
+    dev = next((d for d in devices if d.address == serial), devices[0])
+
+    ctrl = AdbController(
+        adb_path=ADB_PATH,
+        address=dev.address,
+        screencap_methods=MaaAdbScreencapMethodEnum.MinicapStream,
+        input_methods=MaaAdbInputMethodEnum.Maatouch,
+        config=dev.config,
+    )
+    if not ctrl.post_connection().wait().succeeded:
+        print("[error] AdbController connection failed.", file=sys.stderr)
+        return 1
+
+    vcfg = agent_cfg["vision"]
+    mm_yolo = _load_optional_yolo(
+        vcfg["minimap_model"],
+        vcfg["minimap_classes"],
+        vcfg["openvino_device"],
+        int(vcfg["imgsz"]),
+        float(vcfg["conf_threshold"]),
+    )
+    iz_yolo = _load_optional_yolo(
+        vcfg["interact_model"],
+        vcfg["interact_classes"],
+        vcfg["openvino_device"],
+        int(vcfg["imgsz"]),
+        float(vcfg["conf_threshold"]),
+    )
+    if mm_yolo is None:
+        print("[agent] Minimap YOLO model not found yet; heuristic fallback active if enabled.")
+
+    vlm_cfg = agent_cfg["vlm"]
+    vlm = LocalVlmClient(
+        base_url=vlm_cfg["base_url"],
+        model=vlm_cfg["model"],
+        timeout_sec=float(vlm_cfg["timeout_sec"]),
+    )
+    session = SessionState()
+
+    gather_action = GatherLoopAction(roi_cfg, dev_cfg, agent_cfg, session, mm_yolo, iz_yolo)
+    rescue_action = SlowVlmRescueAction(roi_cfg, dev_cfg, agent_cfg, session, vlm)
+
+    res = Resource()
+    if not res.post_pipeline(PIPELINE_DIR).wait().succeeded:
+        print(f"[error] Failed to load pipeline from {PIPELINE_DIR}", file=sys.stderr)
+        return 1
+    assert res.register_custom_action("GatherLoop", gather_action)
+    assert res.register_custom_action("SlowVlmRescue", rescue_action)
+
+    tasker = Tasker()
+    if not tasker.bind(res, ctrl) or not tasker.inited:
+        print("[error] Failed to bind MaaFW Tasker.", file=sys.stderr)
+        return 1
+
+    if args.dry_run:
+        from src.common.config import crop_norm_roi
+
+        for i in range(3):
+            assert ctrl.post_screencap().wait().succeeded
+            frame = ctrl.cached_image
+            mm_crop, _ = crop_norm_roi(frame, roi_cfg["rois"]["minimap"])
+            iz_crop, _ = crop_norm_roi(frame, roi_cfg["rois"]["interact_zone"])
+            arrow = detect_player_arrow(mm_crop)
+            target = gather_action._find_nearest_target(mm_crop)
+            tap = gather_action._find_interact_tap(iz_crop)
+            print(f"[dry-run frame {i+1}] shape={frame.shape} arrow={arrow} target={target} interact={tap}")
+        print("[dry-run] All systems initialized cleanly.")
+        return 0
+
+    def _handle_sigint(_sig, _frame):
+        print("\n[agent] Stopping safely...")
+        tasker.post_stop()
+
+    signal.signal(signal.SIGINT, _handle_sigint)
+    print("[agent] Starting StartGather pipeline (Ctrl+C to stop)...")
+    job = tasker.post_task("StartGather")
+    while not job.done:
+        time.sleep(0.5)
+        print(
+            f"[status] gathered={session.gathered_count} rescues={session.consecutive_rescues} "
+            f"fps={session.last_loop_fps:.1f} reason={session.exit_reason or 'running'}"
+        )
+
+    print(f"[agent] Finished. gathered={session.gathered_count}, succeeded={job.succeeded}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

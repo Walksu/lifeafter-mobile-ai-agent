@@ -1,0 +1,11 @@
+.venv/
+.cache/
+tools/
+logs/
+datasets/
+models/
+__pycache__/
+*.py[cod]
+*.pt
+*.onnx
+*.gguf

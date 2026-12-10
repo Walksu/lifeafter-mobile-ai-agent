@@ -1,0 +1,42 @@
+# Normalized UI Regions of Interest (0.0 ~ 1.0) for 《明日之后》 on 20:9 landscape (2400x1080 -> 1600x720)
+reference_resolution:
+  raw: [2400, 1080]
+  working: [1600, 720]
+
+rois:
+  # Top-right circular minimap bounding box (tight around radar circle)
+  minimap:
+    x1: 0.822
+    y1: 0.014
+    x2: 0.923
+    y2: 0.248
+
+  # Right-middle interaction prompt stack (采集 / 砍伐 / 采摘 / 柿子树 等级)
+  interact_zone:
+    x1: 0.675
+    y1: 0.360
+    x2: 0.885
+    y2: 0.580
+
+  # Main fist/attack button (automatically chops/mines when aiming at trees/rocks)
+  fist_button:
+    x: 0.840
+    y: 0.720
+
+  # Secondary quick-axe/tool button that lights up beside '等级 1' banners
+  axe_button:
+    x: 0.855
+    y: 0.505
+
+  # Left floating joystick safe area
+  joystick:
+    cx: 0.180
+    cy: 0.600
+    push_radius_y: 0.150
+    push_radius_x: 0.075
+
+  # Right empty area for camera horizontal/vertical swiping
+  camera_swipe:
+    cx: 0.580
+    cy: 0.420
+    max_step_px: 140

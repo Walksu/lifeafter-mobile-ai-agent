@@ -1,0 +1,35 @@
+{
+  "StartGather": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "next": [
+      "GatherFieldLoop"
+    ]
+  },
+  "GatherFieldLoop": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "GatherLoop",
+    "next": [
+      "GatherFieldLoop"
+    ],
+    "on_error": [
+      "SlowVlmRescue"
+    ]
+  },
+  "SlowVlmRescue": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "SlowVlmRescue",
+    "next": [
+      "GatherFieldLoop"
+    ],
+    "on_error": [
+      "StopGatherSafely"
+    ]
+  },
+  "StopGatherSafely": {
+    "recognition": "DirectHit",
+    "action": "StopTask"
+  }
+}

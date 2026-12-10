@@ -1,0 +1,14 @@
+device:
+  serial: '50621379'
+  screencap_method: MinicapStream
+  input_method: Maatouch
+  working_short_side: 720
+camera_calibration:
+  px_per_deg: 4.4444
+  calibrated: true
+control_damping:
+  deadzone_deg: 10.0
+  p_gain: 0.5
+  max_swipe_px_per_step: 90
+  post_turn_settle_ms: 45
+  joystick_origin_hold_ms: 30

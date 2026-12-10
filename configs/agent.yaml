@@ -1,0 +1,28 @@
+# Fast/Slow Dual-System Agent Configuration
+vision:
+  openvino_device: "AUTO:GPU,CPU"      # Automatically runs on Intel Arc B580 GPU if supported
+  minimap_model: "models/minimap_ov/best.xml"
+  minimap_classes: ["crop_plant", "danger_monster", "wood_stone"]
+  interact_model: "models/interact_ov/best.xml"
+  interact_classes: ["gather_btn"]
+  imgsz: 256
+  conf_threshold: 0.40
+
+gather:
+  target_classes: ["crop_plant"]
+  allow_heuristic_fallback: true       # Uses exact gather_btn/gather_text & tree banner templates
+  enable_tree_chop: true               # Also harvest trees/rocks showing '等级' banner via fist/chop button
+  chop_use_axe_button: false           # false=main fist button (0.84,0.72); true=quick axe icon (0.855,0.505)
+  chop_taps_per_burst: 4               # Taps per burst while tree banner stays visible
+  max_session_sec: 180.0
+  stuck_wiggle_sec: 4.0
+  stuck_rescue_sec: 8.5
+  no_target_timeout_sec: 14.0
+  gather_hold_ms: 85
+  post_gather_wait_sec: 2.2
+
+vlm:
+  base_url: "http://127.0.0.1:8080/v1" # Local llama.cpp / Ollama / OpenVINO OpenAI-compatible server
+  model: "ui-tars-2b"
+  timeout_sec: 15.0
+  max_consecutive_rescues: 5

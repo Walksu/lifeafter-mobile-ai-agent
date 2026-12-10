@@ -1,0 +1,115 @@
+"""Safe multi-touch harness for MaaFramework AdbController (Maatouch)."""
+
+from __future__ import annotations
+
+import random
+import time
+from typing import Any
+
+from maa.controller import Controller
+
+
+class TouchHarness:
+    """Manages isolated contact slots: contact=0 (left joystick), contact=1 (camera/taps)."""
+
+    def __init__(self, controller: Controller, roi_cfg: dict[str, Any], dev_cfg: dict[str, Any]):
+        self.ctrl = controller
+        self.joy = roi_cfg["rois"]["joystick"]
+        self.cam = roi_cfg["rois"]["camera_swipe"]
+        self.calib = dev_cfg["camera_calibration"]
+        self.damping = dev_cfg["control_damping"]
+
+        self._w = 1600
+        self._h = 720
+        self._joy_active = False
+
+    def sync_dimensions(self, width: int, height: int) -> None:
+        self._w = width
+        self._h = height
+
+    @staticmethod
+    def _jitter(val: int, px: int = 3) -> int:
+        return val + random.randint(-px, px)
+
+    def _norm_to_px(self, xn: float, yn: float) -> tuple[int, int]:
+        x = max(0, min(self._w - 1, int(round(xn * self._w))))
+        y = max(0, min(self._h - 1, int(round(yn * self._h))))
+        return x, y
+
+    def set_joystick(self, dx_norm: float, dy_norm: float) -> None:
+        """Drive floating left joystick using 3-stage origin lock (dx/dy in [-1, 1])."""
+        cx, cy = self._norm_to_px(self.joy["cx"], self.joy["cy"])
+        rx = self.joy["push_radius_x"] * self._w
+        ry = self.joy["push_radius_y"] * self._h
+        tx = max(8, min(self._w - 8, int(round(cx + dx_norm * rx)) + random.randint(-2, 2)))
+        ty = max(8, min(self._h - 8, int(round(cy + dy_norm * ry)) + random.randint(-2, 2)))
+
+        if not self._joy_active:
+            self.ctrl.post_touch_down(self._jitter(cx, 2), self._jitter(cy, 2), contact=0).wait()
+            time.sleep(self.damping["joystick_origin_hold_ms"] / 1000.0)
+            self._joy_active = True
+
+        self.ctrl.post_touch_move(tx, ty, contact=0).wait()
+
+    def stop_joystick(self) -> None:
+        if self._joy_active:
+            self.ctrl.post_touch_up(contact=0).wait()
+            self._joy_active = False
+
+    def look_delta_deg(self, delta_deg: float) -> bool:
+        """Apply damped horizontal camera turn (contact=1). Returns True if swipe occurred."""
+        deadzone = float(self.damping["deadzone_deg"])
+        if abs(delta_deg) <= deadzone:
+            return False
+
+        px_per_deg = float(self.calib["px_per_deg"])
+        p_gain = float(self.damping["p_gain"])
+        max_step = int(self.damping["max_swipe_px_per_step"])
+
+        raw_px = delta_deg * px_per_deg * p_gain
+        dx = int(round(max(-max_step, min(max_step, raw_px))))
+        if abs(dx) < 6:
+            return False
+
+        cx, cy = self._norm_to_px(self.cam["cx"], self.cam["cy"])
+        cx = self._jitter(cx, 6)
+        cy = self._jitter(cy, 6)
+        steps = max(3, min(8, abs(dx) // 14))
+
+        self.ctrl.post_touch_down(cx, cy, contact=1).wait()
+        try:
+            for i in range(1, steps + 1):
+                nx = max(10, min(self._w - 10, cx + int(round(dx * (i / steps)))))
+                self.ctrl.post_touch_move(nx, cy, contact=1).wait()
+                time.sleep(0.010)
+        finally:
+            self.ctrl.post_touch_up(contact=1).wait()
+
+        if abs(delta_deg) > 25.0:
+            time.sleep(self.damping["post_turn_settle_ms"] / 1000.0)
+        return True
+
+    def tap_norm(self, xn: float, yn: float, hold_ms: int = 55) -> None:
+        """Tap normalized coordinate on contact=1."""
+        x, y = self._norm_to_px(xn, yn)
+        x, y = self._jitter(x, 4), self._jitter(y, 4)
+        self.ctrl.post_touch_down(x, y, contact=1).wait()
+        try:
+            time.sleep(max(20, hold_ms) / 1000.0)
+        finally:
+            self.ctrl.post_touch_up(contact=1).wait()
+
+    def swipe_norm(self, x1: float, y1: float, x2: float, y2: float, duration_ms: int = 240) -> None:
+        """Swipe between normalized coordinates on contact=1."""
+        px1, py1 = self._norm_to_px(x1, y1)
+        px2, py2 = self._norm_to_px(x2, y2)
+        self.ctrl.post_swipe(px1, py1, px2, py2, duration_ms, contact=1).wait()
+
+    def release_all(self) -> None:
+        """Force-release both fingers so character never gets stuck running."""
+        for contact in (0, 1):
+            try:
+                self.ctrl.post_touch_up(contact=contact).wait()
+            except Exception:
+                pass
+        self._joy_active = False
