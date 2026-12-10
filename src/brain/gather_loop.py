@@ -33,6 +33,7 @@ TEMPLATES_DIR = PROJECT_ROOT / "assets" / "templates"
 @dataclass
 class SessionState:
     exit_reason: str = ""
+    stop_requested: bool = False
     gathered_count: int = 0
     consecutive_rescues: int = 0
     last_loop_fps: float = 0.0
@@ -258,6 +259,8 @@ class GatherLoopAction(CustomAction):
         last_move_t = t_start
         last_target_t = t_start
         last_close_t = 0.0
+        close_aim_until = 0.0
+        close_cooldown_until = 0.0
         close_sweep_dir = 1.0
         anchor_mm: np.ndarray | None = None
         anchor_mm_t = t_start
@@ -267,7 +270,7 @@ class GatherLoopAction(CustomAction):
         frames = 0
 
         try:
-            while not context.tasker.stopping:
+            while not context.tasker.stopping and not self.session.stop_requested:
                 now = time.perf_counter()
                 if (now - t_start) >= max_loop_sec:
                     self.session.exit_reason = "SESSION_SLICE_DONE"
@@ -330,7 +333,7 @@ class GatherLoopAction(CustomAction):
 
                         wait_deadline = time.perf_counter() + float(gcfg.get("post_gather_wait_sec", 2.8))
                         time.sleep(0.35)
-                        while not context.tasker.stopping and time.perf_counter() < wait_deadline:
+                        while not context.tasker.stopping and not self.session.stop_requested and time.perf_counter() < wait_deadline:
                             if ctrl.post_screencap().wait().succeeded:
                                 f_wait = ctrl.cached_image
                                 if self._check_under_attack(f_wait, time.perf_counter(), hp_history) is not None:
@@ -358,12 +361,12 @@ class GatherLoopAction(CustomAction):
                     nudge_angles = [0.0, -18.0, 36.0]
                     felled = False
                     for attempt, nudge in enumerate(nudge_angles):
-                        if context.tasker.stopping:
+                        if context.tasker.stopping or self.session.stop_requested:
                             break
                         if abs(nudge) > 1.0:
                             touch.look_delta_deg(nudge)
                         for _ in range(taps):
-                            if context.tasker.stopping:
+                            if context.tasker.stopping or self.session.stop_requested:
                                 break
                             touch.tap_norm(chop_btn["x"], chop_btn["y"], hold_ms=gather_hold_ms)
                             time.sleep(0.26)
@@ -407,16 +410,26 @@ class GatherLoopAction(CustomAction):
                         )
                     turned_deg = touch.look_delta_deg(err_deg)
                     expected_angle = wrap_180(arrow.angle_deg + turned_deg)
-                    if dist_px <= 9.0:
-                        # Already right on top of persimmon icon: slow sweep instead of overshooting
+                    if dist_px <= 8.0 and now >= close_cooldown_until:
+                        close_aim_until = now + 1.6
+                        close_cooldown_until = now + 2.8
+                    if now < close_aim_until:
+                        # Committed close-range aim window: stay still and sweep slightly to expose '等级' banner
                         touch.stop_joystick()
-                        touch.look_delta_deg(22.0 * close_sweep_dir)
+                        sweep_turn = touch.look_delta_deg(20.0 * close_sweep_dir)
+                        expected_angle = wrap_180(expected_angle + sweep_turn)
                         if frames % 3 == 0:
                             close_sweep_dir *= -1.0
+                        time.sleep(0.06)
+                    elif dist_px <= 16.0:
+                        # Gentle final approach step to prevent sprinting past the tree trunk
+                        touch.set_joystick(0.0, -0.75)
+                        time.sleep(0.16)
+                        touch.stop_joystick()
                     else:
                         touch.set_joystick(0.0, -1.0)
                 elif (now - last_close_t) <= 2.5:
-                    # Target icon just disappeared under player arrow: pause and sweep +-30 deg to lock tree trunk
+                    # Target icon just disappeared under player arrow: pause and sweep +-26 deg to lock tree trunk
                     touch.stop_joystick()
                     turned_deg = touch.look_delta_deg(25.0 * close_sweep_dir)
                     if frames % 3 == 0:
@@ -456,6 +469,10 @@ class GatherLoopAction(CustomAction):
                     return CustomAction.RunResult(success=True)
 
                 self.session.last_loop_fps = frames / max(time.perf_counter() - t_start, 1e-3)
+            if self.session.stop_requested:
+                self.session.exit_reason = "USER_STOP"
+                context.override_next(argv.node_name, ["StopGatherSafely"])
+                return CustomAction.RunResult(success=True)
         finally:
             touch.release_all()
 

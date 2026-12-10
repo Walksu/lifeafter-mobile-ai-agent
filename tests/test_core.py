@@ -122,6 +122,16 @@ class CoreVisionAndParserTests(unittest.TestCase):
             self.assertTrue(_detect_tree_banner(iz_880, persimmon_only=True))
             self.assertFalse(_detect_tree_banner(iz_250, persimmon_only=True))
 
+    def test_occluded_arrow_rejected_by_min_confidence(self) -> None:
+        # Synthetic occluded minimap center (no bright sharp white arrow) should return None
+        mm_noise = np.full((160, 160, 3), 120, dtype=np.uint8)
+        mm_noise[68:92, 68:92] = (230, 230, 230)  # Large white block mimicking craft bench icon
+        self.assertIsNone(detect_player_arrow(mm_noise))
+
+        chk_mm = PROJECT_ROOT / "logs" / "check_now_mm.png"
+        if chk_mm.exists():
+            self.assertIsNone(detect_player_arrow(imread_unicode(chk_mm)))
+
 
 if __name__ == "__main__":
     unittest.main()

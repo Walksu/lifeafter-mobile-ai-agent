@@ -28,6 +28,11 @@ class DialogTriageAction(CustomAction):
         self.session = session
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> CustomAction.RunResult:
+        if self.session.stop_requested or context.tasker.stopping:
+            self.session.exit_reason = "USER_STOP"
+            context.override_next(argv.node_name, ["StopGatherSafely"])
+            return CustomAction.RunResult(success=True)
+
         ctrl = context.tasker.controller
         touch = TouchHarness(ctrl, self.roi_cfg, self.dev_cfg)
 

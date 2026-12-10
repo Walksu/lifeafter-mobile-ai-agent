@@ -111,7 +111,7 @@ def detect_player_arrow(
     mm_bgr: np.ndarray,
     center_norm: tuple[float, float] = (0.5, 0.5),
     patch_radius_norm: float = 0.14,
-    min_confidence: float = 0.45,
+    min_confidence: float = 0.62,
     expected_angle_deg: float | None = None,
     window_deg: float = 45.0,
 ) -> ArrowEstimate | None:

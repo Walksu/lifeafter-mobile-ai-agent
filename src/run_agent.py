@@ -130,7 +130,7 @@ def main() -> int:
 
     def _handle_sigint(_sig, _frame):
         print("\n[agent] Stopping safely...")
-        tasker.post_stop()
+        session.stop_requested = True
 
     signal.signal(signal.SIGINT, _handle_sigint)
     print(f"[agent] Starting StartGather pipeline (duration={args.duration or 'inf'}s, Ctrl+C to stop)...")
@@ -139,9 +139,14 @@ def main() -> int:
     while not job.done:
         time.sleep(0.5)
         if args.duration > 0 and (time.perf_counter() - t_run0) >= args.duration:
-            print(f"\n[agent] Reached duration={args.duration}s, stopping safely...")
-            tasker.post_stop()
-            break
+            if not session.stop_requested:
+                print(f"\n[agent] Reached duration={args.duration}s, stopping safely...")
+                session.stop_requested = True
+            # Wait gracefully up to 5s for CustomAction to exit cleanly without MaaTaskerPostStop crash
+            if (time.perf_counter() - t_run0) >= args.duration + 5.0:
+                tasker.post_stop()
+                break
+            continue
         print(
             f"[status] gathered={session.gathered_count} rescues={session.consecutive_rescues} "
             f"fps={session.last_loop_fps:.1f} reason={session.exit_reason or 'running'}"
