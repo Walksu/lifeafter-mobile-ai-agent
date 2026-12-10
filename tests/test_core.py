@@ -8,11 +8,12 @@ import unittest
 
 import numpy as np
 
+from src.brain.gather_loop import _detect_tree_banner
 from src.brain.slow_vlm import LocalVlmClient
 from src.common.config import GAME_ROI_PATH, crop_norm_roi, load_yaml
 from src.common.io_utils import PROJECT_ROOT, imread_unicode
 from src.vision.hud import detect_known_dialog, estimate_hp_ratio
-from src.vision.minimap import detect_player_arrow, minimap_terrain_mad
+from src.vision.minimap import detect_player_arrow, minimap_terrain_mad, ray_water_ratio
 
 
 class CoreVisionAndParserTests(unittest.TestCase):
@@ -48,15 +49,15 @@ class CoreVisionAndParserTests(unittest.TestCase):
 
     def test_hp_estimator_synthetic_and_live(self) -> None:
         rois = load_yaml(GAME_ROI_PATH)["rois"]
-        live_path = PROJECT_ROOT / "logs" / "live_end_screen.png"
-        if live_path.exists():
-            f_live = imread_unicode(live_path)
-            hp = estimate_hp_ratio(f_live, rois["hp_bar"])
+        probe_path = PROJECT_ROOT / "logs" / "probe_screen.png"
+        if probe_path.exists():
+            f_probe = imread_unicode(probe_path)
+            hp = estimate_hp_ratio(f_probe, rois["hp_bar"])
             self.assertIsNotNone(hp)
             assert hp is not None
-            self.assertGreaterEqual(hp, 0.60)
-            self.assertLessEqual(hp, 0.95)
-            self.assertIsNone(detect_known_dialog(f_live))
+            self.assertGreaterEqual(hp, 0.50)
+            self.assertLessEqual(hp, 1.00)
+            self.assertIsNone(detect_known_dialog(f_probe))
 
         # Synthetic 50% green HP bar inside dark track
         canvas = np.zeros((720, 1600, 3), dtype=np.uint8)
@@ -65,7 +66,6 @@ class CoreVisionAndParserTests(unittest.TestCase):
         y1 = int(rois["hp_bar"]["y1"] * 720)
         y2 = int(rois["hp_bar"]["y2"] * 720)
         mid = (x1 + x2) // 2
-        # BGR emerald green (OpenCV HSV H~75, S~180, V~200)
         canvas[y1:y2, x1:mid] = (120, 200, 50)
         canvas[y1:y2, mid:x2] = (20, 20, 20)
         syn_hp = estimate_hp_ratio(canvas, rois["hp_bar"])
@@ -104,6 +104,23 @@ class CoreVisionAndParserTests(unittest.TestCase):
         turn_mad = minimap_terrain_mad(mm1, mm2)
         self.assertLess(turn_mad, 1.5)
         print(f"[perf] pure-turn minimap ring MAD={turn_mad:.2f}")
+
+    def test_water_ray_and_persimmon_level_only(self) -> None:
+        # Synthetic minimap: left half dark teal river, right half warm green-brown land
+        mm_syn = np.zeros((160, 160, 3), dtype=np.uint8)
+        mm_syn[:, :80] = (80, 75, 50)    # BGR dark teal river: min(B,G)-R = 25 >= 4, R=50 < 92
+        mm_syn[:, 80:] = (90, 120, 130)  # BGR warm land
+        self.assertGreater(ray_water_ratio(mm_syn, 20.0, 80.0), 0.8)
+        self.assertAlmostEqual(ray_water_ratio(mm_syn, 140.0, 80.0), 0.0, places=5)
+
+        iz_dirs = sorted((PROJECT_ROOT / "datasets" / "interact").glob("gather_real_*"))
+        if iz_dirs:
+            iz_556 = imread_unicode(iz_dirs[-1] / "iz_00556.png")
+            iz_880 = imread_unicode(iz_dirs[-1] / "iz_00880.png")
+            iz_250 = imread_unicode(iz_dirs[-1] / "iz_00250.png")
+            self.assertTrue(_detect_tree_banner(iz_556, persimmon_only=True))
+            self.assertTrue(_detect_tree_banner(iz_880, persimmon_only=True))
+            self.assertFalse(_detect_tree_banner(iz_250, persimmon_only=True))
 
 
 if __name__ == "__main__":

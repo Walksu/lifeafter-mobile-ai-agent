@@ -73,6 +73,21 @@ def minimap_terrain_mad(mm_a: np.ndarray, mm_b: np.ndarray) -> float:
     return float(np.mean(np.abs(ga - gb)))
 
 
+def ray_water_ratio(mm_bgr: np.ndarray, tx: float, ty: float, samples: int = 12) -> float:
+    """Sample pixels along ray from minimap center to (tx, ty) and return dark-teal water fraction."""
+    h, w = mm_bgr.shape[:2]
+    cx, cy = w * 0.5, h * 0.5
+    water_hits = 0
+    for i in range(samples):
+        t = 0.22 + 0.68 * (i / max(1, samples - 1))
+        px = max(0, min(w - 1, int(round(cx + (tx - cx) * t))))
+        py = max(0, min(h - 1, int(round(cy + (ty - cy) * t))))
+        b, g, r = int(mm_bgr[py, px, 0]), int(mm_bgr[py, px, 1]), int(mm_bgr[py, px, 2])
+        if min(b, g) - r >= 4 and r < 92:
+            water_hits += 1
+    return water_hits / max(1, samples)
+
+
 def _match_candidates(
     score_map: np.ndarray,
     candidates: tuple[tuple[int, np.ndarray], ...],

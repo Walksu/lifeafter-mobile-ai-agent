@@ -18,7 +18,13 @@ from src.common.config import crop_norm_roi
 from src.common.io_utils import PROJECT_ROOT, imread_unicode, imwrite_unicode
 from src.control.touch_harness import TouchHarness
 from src.vision.hud import estimate_hp_ratio
-from src.vision.minimap import angle_diff_deg, detect_player_arrow, minimap_terrain_mad, wrap_180
+from src.vision.minimap import (
+    angle_diff_deg,
+    detect_player_arrow,
+    minimap_terrain_mad,
+    ray_water_ratio,
+    wrap_180,
+)
 from src.vision.yolo_openvino import Detection, OpenVinoYoloDetector
 
 TEMPLATES_DIR = PROJECT_ROOT / "assets" / "templates"
@@ -111,8 +117,10 @@ def _is_gathering_in_progress(iz_bgr: np.ndarray) -> bool:
 
 
 def _detect_tree_banner(iz_bgr: np.ndarray, persimmon_only: bool = False) -> bool:
-    """Detect tree/rock target banner ('等级 1'), optionally restricted to '柿子树'."""
-    lvl_tmpl = _load_gray_template("level_banner.png")
+    """Detect tree/rock target banner ('等级'), optionally restricted to '柿子树'."""
+    lvl_tmpl = _load_gray_template("level_only.png")
+    if lvl_tmpl is None:
+        lvl_tmpl = _load_gray_template("level_banner.png")
     if lvl_tmpl is None:
         return False
     iz_gray = cv2.cvtColor(iz_bgr, cv2.COLOR_BGR2GRAY)
@@ -120,7 +128,8 @@ def _detect_tree_banner(iz_bgr: np.ndarray, persimmon_only: bool = False) -> boo
         return False
     res = cv2.matchTemplate(iz_gray, lvl_tmpl, cv2.TM_CCOEFF_NORMED)
     _, score, _, _ = cv2.minMaxLoc(res)
-    if float(score) < 0.80:
+    min_lvl = 0.84 if persimmon_only else 0.82
+    if float(score) < min_lvl:
         return False
     if not persimmon_only:
         return True
@@ -170,9 +179,13 @@ class GatherLoopAction(CustomAction):
         if not candidates:
             return None
 
-        far = [c for c in candidates if math.hypot(c[0] - cx, c[1] - cy) >= 14.0]
-        pool = far if far else candidates
-        return min(pool, key=lambda c: math.hypot(c[0] - cx, c[1] - cy))
+        def _cost(cand: tuple[float, float, str]) -> float:
+            tx, ty, _ = cand
+            dist = math.hypot(tx - cx, ty - cy)
+            water_pen = 140.0 * ray_water_ratio(mm_bgr, tx, ty)
+            return dist + water_pen
+
+        return min(candidates, key=_cost)
 
     def _find_interact_tap(self, iz_bgr: np.ndarray) -> tuple[float, float] | None:
         iz_roi = self.roi_cfg["rois"]["interact_zone"]
@@ -235,7 +248,7 @@ class GatherLoopAction(CustomAction):
         ccfg = self.agent_cfg.get("combat", {})
 
         max_loop_sec = float(gcfg.get("max_session_sec", 180.0))
-        mm_mad_thres = float(gcfg.get("minimap_stuck_mad", 2.8))
+        mm_mad_thres = float(gcfg.get("minimap_stuck_mad", 1.8))
         stuck_warn_sec = float(gcfg.get("stuck_wiggle_sec", 4.0))
         stuck_rescue_sec = float(gcfg.get("stuck_rescue_sec", 8.5))
         no_target_sec = float(gcfg.get("no_target_timeout_sec", 14.0))
@@ -244,6 +257,8 @@ class GatherLoopAction(CustomAction):
         t_start = time.perf_counter()
         last_move_t = t_start
         last_target_t = t_start
+        last_close_t = 0.0
+        close_sweep_dir = 1.0
         anchor_mm: np.ndarray | None = None
         anchor_mm_t = t_start
         expected_angle: float | None = None
@@ -292,7 +307,7 @@ class GatherLoopAction(CustomAction):
                 if anchor_mm is None:
                     anchor_mm = mm_crop.copy()
                     anchor_mm_t = now
-                elif (now - anchor_mm_t) >= 0.50:
+                elif (now - anchor_mm_t) >= 0.90:
                     ring_mad = minimap_terrain_mad(anchor_mm, mm_crop)
                     anchor_mm = mm_crop.copy()
                     anchor_mm_t = now
@@ -329,7 +344,7 @@ class GatherLoopAction(CustomAction):
                         anchor_mm = None
                         continue
 
-                # 2b) Check choppable tree/rock banner ('柿子树 等级 1') -> tap fist/axe button
+                # 2b) Check choppable tree/rock banner ('柿子树 等级') -> tap fist/axe until tree falls
                 persimmon_only = bool(gcfg.get("persimmon_only", False))
                 if gcfg.get("enable_tree_chop", True) and _detect_tree_banner(iz_crop, persimmon_only=persimmon_only):
                     touch.stop_joystick()
@@ -337,17 +352,38 @@ class GatherLoopAction(CustomAction):
                     btn_key = "axe_button" if gcfg.get("chop_use_axe_button", False) else "fist_button"
                     chop_btn = self.roi_cfg["rois"][btn_key]
                     taps = int(gcfg.get("chop_taps_per_burst", 4))
-                    print(f"[GatherLoop] Persimmon/Tree banner detected! Tapping {btn_key} ({chop_btn['x']}, {chop_btn['y']}) x{taps}")
+                    print(f"[GatherLoop] Persimmon banner detected! Tapping {btn_key} ({chop_btn['x']}, {chop_btn['y']})")
                     imwrite_unicode(PROJECT_ROOT / "logs" / "live_last_event.png", frame)
-                    for _ in range(taps):
+
+                    nudge_angles = [0.0, -18.0, 36.0]
+                    felled = False
+                    for attempt, nudge in enumerate(nudge_angles):
                         if context.tasker.stopping:
                             break
-                        touch.tap_norm(chop_btn["x"], chop_btn["y"], hold_ms=gather_hold_ms)
-                        time.sleep(0.26)
-                    self.session.gathered_count += 1
+                        if abs(nudge) > 1.0:
+                            touch.look_delta_deg(nudge)
+                        for _ in range(taps):
+                            if context.tasker.stopping:
+                                break
+                            touch.tap_norm(chop_btn["x"], chop_btn["y"], hold_ms=gather_hold_ms)
+                            time.sleep(0.26)
+                        time.sleep(0.18)
+                        if ctrl.post_screencap().wait().succeeded:
+                            f_chk = ctrl.cached_image
+                            if self._check_under_attack(f_chk, time.perf_counter(), hp_history) is not None:
+                                break
+                            iz_chk, _ = crop_norm_roi(f_chk, self.roi_cfg["rois"]["interact_zone"])
+                            if not _detect_tree_banner(iz_chk, persimmon_only=persimmon_only):
+                                felled = True
+                                print(f"[GatherLoop] Tree felled on burst #{attempt + 1}!")
+                                break
+
+                    if felled:
+                        self.session.gathered_count += 1
                     self.session.consecutive_rescues = 0
                     last_move_t = time.perf_counter()
                     last_target_t = last_move_t
+                    last_close_t = 0.0
                     anchor_mm = None
                     continue
 
@@ -359,13 +395,36 @@ class GatherLoopAction(CustomAction):
                     last_target_t = now
                     mh, mw = mm_crop.shape[:2]
                     tx, ty, cls_name = target
+                    dist_px = math.hypot(tx - mw * 0.5, ty - mh * 0.5)
+                    if dist_px <= 22.0:
+                        last_close_t = now
                     target_deg = math.degrees(math.atan2(tx - mw * 0.5, -(ty - mh * 0.5)))
                     err_deg = angle_diff_deg(target_deg, arrow.angle_deg)
                     if frames % 12 == 1:
-                        print(f"[GatherLoop] tracking {cls_name} arrow={arrow.angle_deg:+.0f}° target={target_deg:+.0f}° err={err_deg:+.0f}°")
+                        print(
+                            f"[GatherLoop] tracking {cls_name} dist={dist_px:.0f}px "
+                            f"arrow={arrow.angle_deg:+.0f}° target={target_deg:+.0f}° err={err_deg:+.0f}°"
+                        )
                     turned_deg = touch.look_delta_deg(err_deg)
                     expected_angle = wrap_180(arrow.angle_deg + turned_deg)
-                    touch.set_joystick(0.0, -1.0)
+                    if dist_px <= 9.0:
+                        # Already right on top of persimmon icon: slow sweep instead of overshooting
+                        touch.stop_joystick()
+                        touch.look_delta_deg(22.0 * close_sweep_dir)
+                        if frames % 3 == 0:
+                            close_sweep_dir *= -1.0
+                    else:
+                        touch.set_joystick(0.0, -1.0)
+                elif (now - last_close_t) <= 2.5:
+                    # Target icon just disappeared under player arrow: pause and sweep +-30 deg to lock tree trunk
+                    touch.stop_joystick()
+                    turned_deg = touch.look_delta_deg(25.0 * close_sweep_dir)
+                    if frames % 3 == 0:
+                        close_sweep_dir *= -1.0
+                    if arrow is not None:
+                        expected_angle = wrap_180(arrow.angle_deg + turned_deg)
+                    if frames % 5 == 1:
+                        print("[GatherLoop] close-range aim sweep for persimmon trunk...")
                 else:
                     touch.set_joystick(0.0, -1.0)
                     turned_deg = 0.0
