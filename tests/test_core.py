@@ -13,7 +13,12 @@ from src.brain.slow_vlm import LocalVlmClient
 from src.common.config import GAME_ROI_PATH, crop_norm_roi, load_yaml
 from src.common.io_utils import PROJECT_ROOT, imread_unicode
 from src.vision.hud import detect_known_dialog, estimate_hp_ratio
-from src.vision.minimap import detect_player_arrow, minimap_terrain_mad, ray_water_ratio
+from src.vision.minimap import (
+    detect_partial_persimmons,
+    detect_player_arrow,
+    minimap_terrain_mad,
+    ray_water_ratio,
+)
 
 
 class CoreVisionAndParserTests(unittest.TestCase):
@@ -131,6 +136,20 @@ class CoreVisionAndParserTests(unittest.TestCase):
         chk_mm = PROJECT_ROOT / "logs" / "check_now_mm.png"
         if chk_mm.exists():
             self.assertIsNone(detect_player_arrow(imread_unicode(chk_mm)))
+
+    def test_partial_persimmon_detection(self) -> None:
+        ds = PROJECT_ROOT / "datasets" / "minimap" / "gather_real_20261210_201836"
+        if not ds.exists():
+            self.skipTest("Minimap dataset not present")
+        # 01003 has a persimmon half-occluded by player arrow
+        hits_1003 = detect_partial_persimmons(imread_unicode(ds / "mm_01003.png"))
+        self.assertGreaterEqual(len(hits_1003), 1)
+        # 00144 has two persimmons (one near dark icon)
+        hits_0144 = detect_partial_persimmons(imread_unicode(ds / "mm_00144.png"))
+        self.assertEqual(len(hits_0144), 2)
+        # 00855 & 01052 have no persimmons (only grass / green camp house icon)
+        self.assertEqual(detect_partial_persimmons(imread_unicode(ds / "mm_00855.png")), [])
+        self.assertEqual(detect_partial_persimmons(imread_unicode(ds / "mm_01052.png")), [])
 
 
 if __name__ == "__main__":

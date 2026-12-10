@@ -58,16 +58,40 @@ def main() -> int:
     serial = dev_cfg["device"].get("serial")
     dev = next((d for d in devices if d.address == serial), devices[0])
 
-    ctrl = AdbController(
-        adb_path=ADB_PATH,
-        address=dev.address,
-        screencap_methods=MaaAdbScreencapMethodEnum.MinicapStream,
-        input_methods=MaaAdbInputMethodEnum.Maatouch,
-        config=dev.config,
+    ctrl = None
+    fallback_chain = (
+        MaaAdbScreencapMethodEnum.MinicapStream,
+        MaaAdbScreencapMethodEnum.MinicapDirect,
+        MaaAdbScreencapMethodEnum.MinicapDirect,
+        MaaAdbScreencapMethodEnum.RawWithGzip,
     )
-    if not ctrl.post_connection().wait().succeeded:
+    for sc_method in fallback_chain:
+        cand = AdbController(
+            adb_path=ADB_PATH,
+            address=dev.address,
+            screencap_methods=sc_method,
+            input_methods=MaaAdbInputMethodEnum.Maatouch,
+            config=dev.config,
+        )
+        if cand.post_connection().wait().succeeded:
+            ctrl = cand
+            if sc_method != MaaAdbScreencapMethodEnum.MinicapStream:
+                print(f"[agent] MinicapStream unavailable; using {sc_method.name} fallback.")
+            break
+    if ctrl is None:
         print("[error] AdbController connection failed.", file=sys.stderr)
         return 1
+
+    # Wake potential in-game power-saving overlay ('省电模式中……') with a neutral center tap
+    if not args.dry_run:
+        from src.control.touch_harness import TouchHarness
+
+        wake_touch = TouchHarness(ctrl, roi_cfg, dev_cfg)
+        if ctrl.post_screencap().wait().succeeded:
+            f0 = ctrl.cached_image
+            wake_touch.sync_dimensions(f0.shape[1], f0.shape[0])
+            wake_touch.tap_norm(0.50, 0.35, hold_ms=40)
+            time.sleep(0.25)
 
     vcfg = agent_cfg["vision"]
     mm_yolo = _load_optional_yolo(

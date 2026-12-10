@@ -20,6 +20,7 @@ from src.control.touch_harness import TouchHarness
 from src.vision.hud import estimate_hp_ratio
 from src.vision.minimap import (
     angle_diff_deg,
+    detect_partial_persimmons,
     detect_player_arrow,
     minimap_terrain_mad,
     ray_water_ratio,
@@ -167,15 +168,20 @@ class GatherLoopAction(CustomAction):
         cx, cy = w * 0.5, h * 0.5
         candidates: list[tuple[float, float, str]] = []
 
+        allowed = set(self.agent_cfg["gather"].get("target_classes", []))
         if self.minimap_yolo is not None:
             dets: list[Detection] = self.minimap_yolo.predict(mm_bgr)
-            allowed = set(self.agent_cfg["gather"].get("target_classes", []))
             for d in dets:
                 if not allowed or d.cls_name in allowed:
                     tx, ty = d.center
                     candidates.append((tx, ty, d.cls_name))
         elif self.agent_cfg["gather"].get("allow_heuristic_fallback", False):
             candidates = _heuristic_minimap_targets(mm_bgr)
+
+        if not allowed or "crop_plant" in allowed:
+            for px, py, _area in detect_partial_persimmons(mm_bgr):
+                if all(math.hypot(px - cx0, py - cy0) > 14.0 for cx0, cy0, _ in candidates):
+                    candidates.append((px, py, "crop_plant"))
 
         if not candidates:
             return None
@@ -403,31 +409,41 @@ class GatherLoopAction(CustomAction):
                         last_close_t = now
                     target_deg = math.degrees(math.atan2(tx - mw * 0.5, -(ty - mh * 0.5)))
                     err_deg = angle_diff_deg(target_deg, arrow.angle_deg)
-                    if frames % 12 == 1:
+                    if frames % 4 == 1:
                         print(
                             f"[GatherLoop] tracking {cls_name} dist={dist_px:.0f}px "
                             f"arrow={arrow.angle_deg:+.0f}° target={target_deg:+.0f}° err={err_deg:+.0f}°"
                         )
-                    turned_deg = touch.look_delta_deg(err_deg)
-                    expected_angle = wrap_180(arrow.angle_deg + turned_deg)
-                    if dist_px <= 8.0 and now >= close_cooldown_until:
-                        close_aim_until = now + 1.6
-                        close_cooldown_until = now + 2.8
-                    if now < close_aim_until:
-                        # Committed close-range aim window: stay still and sweep slightly to expose '等级' banner
+                    if abs(err_deg) > 40.0 and dist_px > 8.0 and now >= close_aim_until:
+                        # Rotate toward target without sprinting in the wrong direction
+                        touch.set_joystick(0.0, -0.30)
+                        turned_deg = touch.look_delta_deg(err_deg)
+                        if abs(err_deg) > 75.0:
+                            turned_deg += touch.look_delta_deg(err_deg - turned_deg)
+                        time.sleep(0.08)
                         touch.stop_joystick()
-                        sweep_turn = touch.look_delta_deg(20.0 * close_sweep_dir)
-                        expected_angle = wrap_180(expected_angle + sweep_turn)
-                        if frames % 3 == 0:
-                            close_sweep_dir *= -1.0
-                        time.sleep(0.06)
-                    elif dist_px <= 16.0:
-                        # Gentle final approach step to prevent sprinting past the tree trunk
-                        touch.set_joystick(0.0, -0.75)
-                        time.sleep(0.16)
-                        touch.stop_joystick()
+                        expected_angle = wrap_180(arrow.angle_deg + turned_deg)
                     else:
-                        touch.set_joystick(0.0, -1.0)
+                        turned_deg = touch.look_delta_deg(err_deg)
+                        expected_angle = wrap_180(arrow.angle_deg + turned_deg)
+                        if dist_px <= 8.0 and now >= close_cooldown_until:
+                            close_aim_until = now + 1.6
+                            close_cooldown_until = now + 2.8
+                        if now < close_aim_until:
+                            # Committed close-range aim window: stay still and sweep slightly to expose '等级' banner
+                            touch.stop_joystick()
+                            sweep_turn = touch.look_delta_deg(20.0 * close_sweep_dir)
+                            expected_angle = wrap_180(expected_angle + sweep_turn)
+                            if frames % 3 == 0:
+                                close_sweep_dir *= -1.0
+                            time.sleep(0.06)
+                        elif dist_px <= 16.0:
+                            # Gentle final approach step to prevent sprinting past the tree trunk
+                            touch.set_joystick(0.0, -0.75)
+                            time.sleep(0.16)
+                            touch.stop_joystick()
+                        else:
+                            touch.set_joystick(0.0, -1.0)
                 elif (now - last_close_t) <= 2.5:
                     # Target icon just disappeared under player arrow: pause and sweep +-26 deg to lock tree trunk
                     touch.stop_joystick()

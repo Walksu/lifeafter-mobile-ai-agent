@@ -181,3 +181,34 @@ def draw_arrow_debug(mm_bgr: np.ndarray, est: ArrowEstimate | None) -> np.ndarra
         2,
     )
     return vis
+
+
+def detect_partial_persimmons(mm_bgr: np.ndarray) -> list[tuple[float, float, int]]:
+    """Detect green persimmon icons on the minimap even when partially occluded."""
+    h, w = mm_bgr.shape[:2]
+    cx, cy = w * 0.5, h * 0.5
+    yy, xx = np.ogrid[:h, :w]
+    inside = ((xx - cx) ** 2 + (yy - cy) ** 2) <= (min(h, w) * 0.44) ** 2
+
+    hsv = cv2.cvtColor(mm_bgr, cv2.COLOR_BGR2HSV)
+    b = mm_bgr[:, :, 0].astype(np.int16)
+    g = mm_bgr[:, :, 1].astype(np.int16)
+    r = mm_bgr[:, :, 2].astype(np.int16)
+    mask = (
+        inside
+        & (hsv[:, :, 0] >= 30)
+        & (hsv[:, :, 0] <= 48)
+        & (hsv[:, :, 1] >= 58)
+        & (hsv[:, :, 2] >= 135)
+        & ((g - b) >= 32)
+        & ((g - r) >= 6)
+    )
+    n, _, stats, cents = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    hits: list[tuple[float, float, int]] = []
+    for i in range(1, n):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        if 12 <= area <= 170 and bw <= 20 and bh <= 20:
+            hits.append((float(cents[i][0]), float(cents[i][1]), area))
+    return hits
