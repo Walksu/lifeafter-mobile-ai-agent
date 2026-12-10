@@ -53,7 +53,7 @@ class SlowVlmRescueAction(CustomAction):
             if not ctrl.post_screencap().wait().succeeded:
                 return CustomAction.RunResult(success=False)
 
-            frame_before = ctrl.cached_image
+            frame_before = ctrl.cached_image.copy()
             h, w = frame_before.shape[:2]
             touch.sync_dimensions(w, h)
 
@@ -64,7 +64,7 @@ class SlowVlmRescueAction(CustomAction):
 
             if decision is None:
                 print(f"[SlowVlmRescue] Local VLM offline/unavailable (reason={self.session.exit_reason}); running safe detour.")
-                self._deterministic_detour(touch)
+                self._deterministic_detour(touch, self.roi_cfg)
             else:
                 print(f"[SlowVlmRescue] VLM action={decision.action} reason={decision.reason}")
                 if decision.action == "click":
@@ -74,7 +74,7 @@ class SlowVlmRescueAction(CustomAction):
                 elif decision.action == "back":
                     ctrl.post_click_key(4).wait()  # Android KEYCODE_BACK
                 elif decision.action == "unstuck":
-                    self._deterministic_detour(touch)
+                    self._deterministic_detour(touch, self.roi_cfg)
                 elif decision.action == "wait":
                     time.sleep(1.2)
 
@@ -89,9 +89,21 @@ class SlowVlmRescueAction(CustomAction):
             touch.release_all()
 
     @staticmethod
-    def _deterministic_detour(touch: TouchHarness) -> None:
-        """Turn ~95 deg and strafe forward-sideways briefly to escape trees/rocks."""
-        touch.look_delta_deg(95.0)
-        touch.set_joystick(0.45, -0.90)
-        time.sleep(0.9)
+    def _deterministic_detour(touch: TouchHarness, roi_cfg: dict[str, Any]) -> None:
+        """Back out of any tree/rock wedge, turn ~120 deg, and strafe clear."""
+        touch.set_joystick(0.0, 1.0)
+        time.sleep(0.55)
+        touch.stop_joystick()
+        time.sleep(0.08)
+
+        # Two medium swipes (~60 deg each) bypass max_swipe_px_per_step clamping
+        for _ in range(2):
+            touch.look_delta_deg(85.0)
+            time.sleep(0.08)
+
+        jmp = roi_cfg["rois"].get("jump_button")
+        if jmp:
+            touch.tap_norm(jmp["x"], jmp["y"], hold_ms=60)
+        touch.set_joystick(0.40, -0.92)
+        time.sleep(1.0)
         touch.stop_joystick()

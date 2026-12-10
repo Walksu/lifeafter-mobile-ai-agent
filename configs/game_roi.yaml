@@ -28,6 +28,11 @@ rois:
     x: 0.855
     y: 0.505
 
+  # Jump / climb button on bottom-right
+  jump_button:
+    x: 0.915
+    y: 0.720
+
   # Left floating joystick safe area
   joystick:
     cx: 0.180

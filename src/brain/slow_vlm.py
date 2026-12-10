@@ -97,7 +97,8 @@ class LocalVlmClient:
             ],
         }
         try:
-            with httpx.Client(timeout=self.timeout_sec) as client:
+            timeout = httpx.Timeout(timeout=self.timeout_sec, connect=0.4)
+            with httpx.Client(timeout=timeout) as client:
                 resp = client.post(self.endpoint, json=payload)
                 resp.raise_for_status()
                 content = resp.json()["choices"][0]["message"]["content"]

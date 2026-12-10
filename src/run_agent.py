@@ -39,6 +39,7 @@ def _load_optional_yolo(model_rel: str, classes: list[str], device: str, imgsz: 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run LifeAfter Fast/Slow Gathering Agent")
     parser.add_argument("--dry-run", action="store_true", help="Verify pipeline, models, and 3-frame perception only")
+    parser.add_argument("--duration", type=float, default=0.0, help="Stop cleanly after N seconds (0 = unlimited)")
     args = parser.parse_args()
 
     roi_cfg = load_yaml(GAME_ROI_PATH)
@@ -128,15 +129,26 @@ def main() -> int:
         tasker.post_stop()
 
     signal.signal(signal.SIGINT, _handle_sigint)
-    print("[agent] Starting StartGather pipeline (Ctrl+C to stop)...")
+    print(f"[agent] Starting StartGather pipeline (duration={args.duration or 'inf'}s, Ctrl+C to stop)...")
+    t_run0 = time.perf_counter()
     job = tasker.post_task("StartGather")
     while not job.done:
         time.sleep(0.5)
+        if args.duration > 0 and (time.perf_counter() - t_run0) >= args.duration:
+            print(f"\n[agent] Reached duration={args.duration}s, stopping safely...")
+            tasker.post_stop()
+            break
         print(
             f"[status] gathered={session.gathered_count} rescues={session.consecutive_rescues} "
             f"fps={session.last_loop_fps:.1f} reason={session.exit_reason or 'running'}"
         )
 
+    job.wait()
+    # Save final screenshot for inspection
+    if ctrl.post_screencap().wait().succeeded:
+        from src.common.io_utils import imwrite_unicode
+
+        imwrite_unicode(LOG_DIR / "live_end_screen.png", ctrl.cached_image)
     print(f"[agent] Finished. gathered={session.gathered_count}, succeeded={job.succeeded}")
     return 0
 

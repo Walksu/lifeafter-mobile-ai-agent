@@ -14,7 +14,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 
 from src.common.config import crop_norm_roi
-from src.common.io_utils import PROJECT_ROOT, imread_unicode
+from src.common.io_utils import PROJECT_ROOT, imread_unicode, imwrite_unicode
 from src.control.touch_harness import TouchHarness
 from src.vision.minimap import angle_diff_deg, detect_player_arrow
 from src.vision.yolo_openvino import Detection, OpenVinoYoloDetector
@@ -104,8 +104,8 @@ def _is_gathering_in_progress(iz_bgr: np.ndarray) -> bool:
     return float(score) >= 0.85
 
 
-def _detect_tree_banner(iz_bgr: np.ndarray) -> bool:
-    """Detect tree/rock target banner ('等级 1') when aiming at choppable targets like 柿子树."""
+def _detect_tree_banner(iz_bgr: np.ndarray, persimmon_only: bool = False) -> bool:
+    """Detect tree/rock target banner ('等级 1'), optionally restricted to '柿子树'."""
     lvl_tmpl = _load_gray_template("level_banner.png")
     if lvl_tmpl is None:
         return False
@@ -114,7 +114,16 @@ def _detect_tree_banner(iz_bgr: np.ndarray) -> bool:
         return False
     res = cv2.matchTemplate(iz_gray, lvl_tmpl, cv2.TM_CCOEFF_NORMED)
     _, score, _, _ = cv2.minMaxLoc(res)
-    return float(score) >= 0.80
+    if float(score) < 0.80:
+        return False
+    if not persimmon_only:
+        return True
+    pers_tmpl = _load_gray_template("persimmon_text.png")
+    if pers_tmpl is None:
+        return False
+    res_p = cv2.matchTemplate(iz_gray, pers_tmpl, cv2.TM_CCOEFF_NORMED)
+    _, p_score, _, _ = cv2.minMaxLoc(res_p)
+    return float(p_score) >= 0.78
 
 
 class GatherLoopAction(CustomAction):
@@ -217,45 +226,52 @@ class GatherLoopAction(CustomAction):
                 touch.sync_dimensions(fw, fh)
                 frames += 1
 
-                # Motion check for stuck watchdog
+                # Motion check for stuck watchdog (check both full frame and minimap terrain)
+                mm_crop, _ = crop_norm_roi(frame, self.roi_cfg["rois"]["minimap"])
                 thumb = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (120, 54), interpolation=cv2.INTER_AREA)
                 if prev_thumb is not None:
                     mad = float(np.mean(np.abs(thumb.astype(np.int16) - prev_thumb.astype(np.int16))))
-                    if mad >= 2.2:
+                    if mad >= 1.1:
                         last_move_t = now
                         wiggled = False
                 prev_thumb = thumb
 
                 # 1) Check pickable '采集' button first (麻 / 浆果 / 南瓜)
                 iz_crop, _ = crop_norm_roi(frame, self.roi_cfg["rois"]["interact_zone"])
-                tap_xy = self._find_interact_tap(iz_crop)
-                if tap_xy is not None:
-                    touch.stop_joystick()
-                    time.sleep(0.10)
-                    touch.tap_norm(tap_xy[0], tap_xy[1], hold_ms=gather_hold_ms)
-                    self.session.gathered_count += 1
-                    self.session.consecutive_rescues = 0
+                if gcfg.get("enable_pick_crops", True):
+                    tap_xy = self._find_interact_tap(iz_crop)
+                    if tap_xy is not None:
+                        touch.stop_joystick()
+                        time.sleep(0.10)
+                        print(f"[GatherLoop] Pick button detected at ({tap_xy[0]:.3f}, {tap_xy[1]:.3f}), tapping...")
+                        imwrite_unicode(PROJECT_ROOT / "logs" / "live_last_event.png", frame)
+                        touch.tap_norm(tap_xy[0], tap_xy[1], hold_ms=gather_hold_ms)
+                        self.session.gathered_count += 1
+                        self.session.consecutive_rescues = 0
 
-                    # Smart wait while '采集中' progress bar is visible
-                    wait_deadline = time.perf_counter() + float(gcfg.get("post_gather_wait_sec", 2.8))
-                    time.sleep(0.35)
-                    while not context.tasker.stopping and time.perf_counter() < wait_deadline:
-                        if ctrl.post_screencap().wait().succeeded:
-                            iz_now, _ = crop_norm_roi(ctrl.cached_image, self.roi_cfg["rois"]["interact_zone"])
-                            if not _is_gathering_in_progress(iz_now):
-                                break
-                        time.sleep(0.20)
-                    last_move_t = time.perf_counter()
-                    last_target_t = last_move_t
-                    continue
+                        # Smart wait while '采集中' progress bar is visible
+                        wait_deadline = time.perf_counter() + float(gcfg.get("post_gather_wait_sec", 2.8))
+                        time.sleep(0.35)
+                        while not context.tasker.stopping and time.perf_counter() < wait_deadline:
+                            if ctrl.post_screencap().wait().succeeded:
+                                iz_now, _ = crop_norm_roi(ctrl.cached_image, self.roi_cfg["rois"]["interact_zone"])
+                                if not _is_gathering_in_progress(iz_now):
+                                    break
+                            time.sleep(0.20)
+                        last_move_t = time.perf_counter()
+                        last_target_t = last_move_t
+                        continue
 
-                # 1b) Check choppable tree/rock banner ('柿子树 等级 1' / '石头') -> tap fist/axe button
-                if gcfg.get("enable_tree_chop", True) and _detect_tree_banner(iz_crop):
+                # 1b) Check choppable tree/rock banner ('柿子树 等级 1') -> tap fist/axe button
+                persimmon_only = bool(gcfg.get("persimmon_only", False))
+                if gcfg.get("enable_tree_chop", True) and _detect_tree_banner(iz_crop, persimmon_only=persimmon_only):
                     touch.stop_joystick()
                     time.sleep(0.08)
                     btn_key = "axe_button" if gcfg.get("chop_use_axe_button", False) else "fist_button"
                     chop_btn = self.roi_cfg["rois"][btn_key]
                     taps = int(gcfg.get("chop_taps_per_burst", 4))
+                    print(f"[GatherLoop] Persimmon/Tree banner detected! Tapping {btn_key} ({chop_btn['x']}, {chop_btn['y']}) x{taps}")
+                    imwrite_unicode(PROJECT_ROOT / "logs" / "live_last_event.png", frame)
                     for _ in range(taps):
                         if context.tasker.stopping:
                             break
@@ -268,31 +284,38 @@ class GatherLoopAction(CustomAction):
                     continue
 
                 # 2) Minimap arrow + target check
-                mm_crop, _ = crop_norm_roi(frame, self.roi_cfg["rois"]["minimap"])
                 arrow = detect_player_arrow(mm_crop)
                 target = self._find_nearest_target(mm_crop)
 
                 if arrow is not None and target is not None:
                     last_target_t = now
                     mh, mw = mm_crop.shape[:2]
-                    tx, ty, _ = target
+                    tx, ty, cls_name = target
                     target_deg = math.degrees(math.atan2(tx - mw * 0.5, -(ty - mh * 0.5)))
                     err_deg = angle_diff_deg(target_deg, arrow.angle_deg)
+                    if frames % 12 == 1:
+                        print(f"[GatherLoop] tracking {cls_name} arrow={arrow.angle_deg:+.0f}° target={target_deg:+.0f}° err={err_deg:+.0f}°")
                     touch.look_delta_deg(err_deg)
                     touch.set_joystick(0.0, -1.0)
                 else:
-                    # Gently scan around if no target currently visible
-                    touch.stop_joystick()
-                    touch.look_delta_deg(24.0)
+                    # Roam forward while gently panning so new minimap icons enter radar range
+                    touch.set_joystick(0.0, -1.0)
+                    if frames % 6 == 0:
+                        touch.look_delta_deg(18.0)
+                    if frames % 10 == 1:
+                        print(f"[GatherLoop] roaming (arrow={'ok' if arrow else 'none'}, target={'ok' if target else 'none'})")
                     if (now - last_target_t) >= no_target_sec:
                         self.session.exit_reason = "NO_TARGET_TIMEOUT"
                         context.override_next(argv.node_name, ["SlowVlmRescue"])
                         return CustomAction.RunResult(success=True)
 
-                # 3) Stuck watchdog while trying to move
+                # 3) Stuck watchdog while trying to move (jump + strafe to climb banks/rocks)
                 stuck_elapsed = now - last_move_t
                 if stuck_elapsed >= stuck_warn_sec and not wiggled:
                     wiggled = True
+                    jmp = self.roi_cfg["rois"].get("jump_button")
+                    if jmp:
+                        touch.tap_norm(jmp["x"], jmp["y"], hold_ms=60)
                     touch.set_joystick(0.85, -0.55)
                     time.sleep(0.35)
                 elif stuck_elapsed >= stuck_rescue_sec:

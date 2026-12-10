@@ -11,7 +11,9 @@ vision:
 gather:
   target_classes: ["crop_plant"]
   allow_heuristic_fallback: true       # Uses exact gather_btn/gather_text & tree banner templates
-  enable_tree_chop: true               # Also harvest trees/rocks showing '等级' banner via fist/chop button
+  enable_pick_crops: false             # Set true to also pick 浆果/麻/南瓜 with '采集' button
+  enable_tree_chop: true               # Harvest trees/rocks showing '等级' banner via fist/chop button
+  persimmon_only: true                 # Only chop '柿子树' / '感染柿子树', ignore ordinary 树木
   chop_use_axe_button: false           # false=main fist button (0.84,0.72); true=quick axe icon (0.855,0.505)
   chop_taps_per_burst: 4               # Taps per burst while tree banner stays visible
   max_session_sec: 180.0

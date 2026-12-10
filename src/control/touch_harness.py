@@ -64,29 +64,28 @@ class TouchHarness:
 
         px_per_deg = float(self.calib["px_per_deg"])
         p_gain = float(self.damping["p_gain"])
+        min_step = int(self.damping.get("min_swipe_px", 45))
         max_step = int(self.damping["max_swipe_px_per_step"])
 
         raw_px = delta_deg * px_per_deg * p_gain
-        dx = int(round(max(-max_step, min(max_step, raw_px))))
-        if abs(dx) < 6:
-            return False
+        mag = max(min_step, min(max_step, int(round(abs(raw_px)))))
+        dx = mag if delta_deg > 0 else -mag
 
         cx, cy = self._norm_to_px(self.cam["cx"], self.cam["cy"])
         cx = self._jitter(cx, 6)
         cy = self._jitter(cy, 6)
-        steps = max(3, min(8, abs(dx) // 14))
+        steps = max(6, min(10, abs(dx) // 10))
 
         self.ctrl.post_touch_down(cx, cy, contact=1).wait()
         try:
             for i in range(1, steps + 1):
                 nx = max(10, min(self._w - 10, cx + int(round(dx * (i / steps)))))
                 self.ctrl.post_touch_move(nx, cy, contact=1).wait()
-                time.sleep(0.010)
+                time.sleep(0.012)
         finally:
             self.ctrl.post_touch_up(contact=1).wait()
 
-        if abs(delta_deg) > 25.0:
-            time.sleep(self.damping["post_turn_settle_ms"] / 1000.0)
+        time.sleep(self.damping["post_turn_settle_ms"] / 1000.0)
         return True
 
     def tap_norm(self, xn: float, yn: float, hold_ms: int = 55) -> None:
