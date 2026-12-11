@@ -292,7 +292,7 @@ class GatherLoopAction(CustomAction):
         progress_anchor_t = t_start
         blocked_bearing: float | None = None
         blocked_until = 0.0
-        bypass_side = -1.0
+        bypass_side = 1.0
         anchor_mm: np.ndarray | None = None
         anchor_mm_t = t_start
         expected_angle: float | None = None
@@ -502,10 +502,9 @@ class GatherLoopAction(CustomAction):
                             jmp = self.roi_cfg["rois"].get("jump_button")
                             if jmp:
                                 touch.tap_norm(jmp["x"], jmp["y"], hold_ms=60)
-                            touch.set_joystick(0.30 * bypass_side, -0.95)
-                            time.sleep(1.5)
+                            touch.set_joystick(0.25 * bypass_side, -0.97)
+                            time.sleep(2.2)
                             touch.stop_joystick()
-                            bypass_side *= -1.0
                             prev_target_xy = None
                             prev_target_dist = 999.0
                             progress_anchor_dist = 999.0
