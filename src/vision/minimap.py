@@ -133,17 +133,22 @@ def detect_player_arrow(
     score_map = np.clip(v_norm * (1.0 - 1.5 * s_norm), 0.0, 1.0)
 
     all_templates = _build_rotated_templates()
+    active_min_conf = min_confidence
     if expected_angle_deg is not None:
         windowed = tuple(
             item for item in all_templates if abs(angle_diff_deg(float(item[0]), expected_angle_deg)) <= window_deg
         )
         best_score, best_deg, best_loc, best_size = _match_candidates(score_map, windowed or all_templates)
-        if best_score < min_confidence:
-            best_score, best_deg, best_loc, best_size = _match_candidates(score_map, all_templates)
+        if best_score >= max(0.52, min_confidence - 0.10):
+            active_min_conf = max(0.52, min_confidence - 0.10)
+        else:
+            f_score, f_deg, f_loc, f_size = _match_candidates(score_map, all_templates)
+            if f_score >= min_confidence:
+                best_score, best_deg, best_loc, best_size = f_score, f_deg, f_loc, f_size
     else:
         best_score, best_deg, best_loc, best_size = _match_candidates(score_map, all_templates)
 
-    if best_score < min_confidence:
+    if best_score < active_min_conf:
         return None
 
     angle = wrap_180(float(best_deg))

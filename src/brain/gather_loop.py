@@ -163,7 +163,11 @@ class GatherLoopAction(CustomAction):
         self.minimap_yolo = minimap_yolo
         self.interact_yolo = interact_yolo
 
-    def _find_nearest_target(self, mm_bgr: np.ndarray) -> tuple[float, float, str] | None:
+    def _find_nearest_target(
+        self,
+        mm_bgr: np.ndarray,
+        prev_target: tuple[float, float] | None = None,
+    ) -> tuple[float, float, str] | None:
         h, w = mm_bgr.shape[:2]
         cx, cy = w * 0.5, h * 0.5
         candidates: list[tuple[float, float, str]] = []
@@ -190,7 +194,12 @@ class GatherLoopAction(CustomAction):
             tx, ty, _ = cand
             dist = math.hypot(tx - cx, ty - cy)
             water_pen = 140.0 * ray_water_ratio(mm_bgr, tx, ty)
-            return dist + water_pen
+            sticky_bonus = (
+                24.0
+                if (prev_target is not None and math.hypot(tx - prev_target[0], ty - prev_target[1]) <= 22.0)
+                else 0.0
+            )
+            return dist + water_pen - sticky_bonus
 
         return min(candidates, key=_cost)
 
@@ -269,6 +278,8 @@ class GatherLoopAction(CustomAction):
         close_aim_until = 0.0
         close_cooldown_until = 0.0
         close_sweep_dir = 1.0
+        prev_target_xy: tuple[float, float] | None = None
+        prev_target_t = 0.0
         anchor_mm: np.ndarray | None = None
         anchor_mm_t = t_start
         expected_angle: float | None = None
@@ -395,17 +406,21 @@ class GatherLoopAction(CustomAction):
                     last_target_t = last_move_t
                     last_close_t = 0.0
                     close_engage_start = 0.0
+                    prev_target_xy = None
                     anchor_mm = None
                     continue
 
                 # 3) Minimap arrow (temporal +-45 deg window) + target check
                 arrow = detect_player_arrow(mm_crop, expected_angle_deg=expected_angle, window_deg=45.0)
-                target = self._find_nearest_target(mm_crop)
+                active_prev = prev_target_xy if (now - prev_target_t) <= 1.2 else None
+                target = self._find_nearest_target(mm_crop, prev_target=active_prev)
 
                 if arrow is not None and target is not None:
                     last_target_t = now
                     mh, mw = mm_crop.shape[:2]
                     tx, ty, cls_name = target
+                    prev_target_xy = (tx, ty)
+                    prev_target_t = now
                     dist_px = math.hypot(tx - mw * 0.5, ty - mh * 0.5)
                     if dist_px <= 22.0:
                         last_close_t = now
@@ -421,6 +436,7 @@ class GatherLoopAction(CustomAction):
                             touch.stop_joystick()
                             close_engage_start = 0.0
                             last_close_t = 0.0
+                            prev_target_xy = None
                             expected_angle = None
                             anchor_mm = None
                             last_move_t = time.perf_counter()
@@ -463,11 +479,16 @@ class GatherLoopAction(CustomAction):
                         else:
                             touch.set_joystick(0.0, -1.0)
                 elif (now - last_close_t) <= 2.5:
-                    # Target icon just disappeared under player arrow: pause and sweep +-26 deg to lock tree trunk
-                    touch.stop_joystick()
-                    turned_deg = touch.look_delta_deg(25.0 * close_sweep_dir)
-                    if frames % 3 == 0:
-                        close_sweep_dir *= -1.0
+                    if (now - last_close_t) <= 0.65:
+                        # Continue final steps forward if close icon momentarily flickered under another icon
+                        touch.set_joystick(0.0, -0.55)
+                        turned_deg = 0.0
+                    else:
+                        # Target icon just disappeared under player arrow: pause and sweep +-25 deg to lock tree trunk
+                        touch.stop_joystick()
+                        turned_deg = touch.look_delta_deg(25.0 * close_sweep_dir)
+                        if frames % 3 == 0:
+                            close_sweep_dir *= -1.0
                     if arrow is not None:
                         expected_angle = wrap_180(arrow.angle_deg + turned_deg)
                     if frames % 5 == 1:
