@@ -94,7 +94,7 @@ class CoreVisionAndParserTests(unittest.TestCase):
 
         t0 = time.perf_counter()
         for _ in range(30):
-            e_win = detect_player_arrow(mm_tb, expected_angle_deg=90.0, window_deg=45.0)
+            e_win = detect_player_arrow(mm_tb, expected_angle_deg=-135.0, window_deg=45.0)
         ms_win = (time.perf_counter() - t0) * 1000 / 30
 
         self.assertIsNotNone(e_full)
