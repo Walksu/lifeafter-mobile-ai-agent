@@ -460,7 +460,9 @@ class GatherLoopAction(CustomAction):
                     prev_target_xy = (tx, ty)
                     prev_target_t = now
                     prev_target_dist = dist_px
-                    if dist_px <= 22.0:
+                    target_deg = math.degrees(math.atan2(tx - mw * 0.5, -(ty - mh * 0.5)))
+                    err_deg = angle_diff_deg(target_deg, arrow.angle_deg)
+                    if dist_px <= 15.0 and abs(err_deg) <= 35.0:
                         last_close_t = now
                     if dist_px <= 14.0:
                         if close_engage_start <= 0.0:
@@ -477,13 +479,14 @@ class GatherLoopAction(CustomAction):
                             prev_target_xy = None
                             prev_target_dist = 999.0
                             blind_commit_start = 0.0
+                            progress_anchor_dist = 999.0
+                            progress_anchor_t = time.perf_counter()
                             expected_angle = None
                             anchor_mm = None
-                            last_move_t = time.perf_counter()
+                            last_move_t = progress_anchor_t
                             continue
                     else:
                         close_engage_start = 0.0
-                    target_deg = math.degrees(math.atan2(tx - mw * 0.5, -(ty - mh * 0.5)))
                     if dist_px > 14.0:
                         if dist_px <= progress_anchor_dist - 2.5 or (now - progress_anchor_t) > 10.0:
                             progress_anchor_dist = dist_px
@@ -516,7 +519,6 @@ class GatherLoopAction(CustomAction):
                     else:
                         progress_anchor_dist = 999.0
                         progress_anchor_t = now
-                    err_deg = angle_diff_deg(target_deg, arrow.angle_deg)
                     if frames % 4 == 1:
                         print(
                             f"[GatherLoop] tracking {cls_name} dist={dist_px:.0f}px "
@@ -566,6 +568,9 @@ class GatherLoopAction(CustomAction):
                     if frames % 5 == 1:
                         print("[GatherLoop] close-range commit/sweep for persimmon trunk...")
                 else:
+                    close_engage_start = 0.0
+                    progress_anchor_dist = 999.0
+                    progress_anchor_t = now
                     touch.set_joystick(0.0, -1.0)
                     turned_deg = 0.0
                     if frames % 6 == 0:
