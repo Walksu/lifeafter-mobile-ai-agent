@@ -265,6 +265,7 @@ class GatherLoopAction(CustomAction):
         last_move_t = t_start
         last_target_t = t_start
         last_close_t = 0.0
+        close_engage_start = 0.0
         close_aim_until = 0.0
         close_cooldown_until = 0.0
         close_sweep_dir = 1.0
@@ -393,6 +394,7 @@ class GatherLoopAction(CustomAction):
                     last_move_t = time.perf_counter()
                     last_target_t = last_move_t
                     last_close_t = 0.0
+                    close_engage_start = 0.0
                     anchor_mm = None
                     continue
 
@@ -407,6 +409,24 @@ class GatherLoopAction(CustomAction):
                     dist_px = math.hypot(tx - mw * 0.5, ty - mh * 0.5)
                     if dist_px <= 22.0:
                         last_close_t = now
+                    if dist_px <= 14.0:
+                        if close_engage_start <= 0.0:
+                            close_engage_start = now
+                        elif (now - close_engage_start) >= 6.5:
+                            print("[GatherLoop] Close-range target unharvestable after 6.5s; breaking away to next tree.")
+                            touch.stop_joystick()
+                            touch.look_delta_deg(115.0)
+                            touch.set_joystick(0.0, -1.0)
+                            time.sleep(1.3)
+                            touch.stop_joystick()
+                            close_engage_start = 0.0
+                            last_close_t = 0.0
+                            expected_angle = None
+                            anchor_mm = None
+                            last_move_t = time.perf_counter()
+                            continue
+                    else:
+                        close_engage_start = 0.0
                     target_deg = math.degrees(math.atan2(tx - mw * 0.5, -(ty - mh * 0.5)))
                     err_deg = angle_diff_deg(target_deg, arrow.angle_deg)
                     if frames % 4 == 1:
@@ -414,7 +434,7 @@ class GatherLoopAction(CustomAction):
                             f"[GatherLoop] tracking {cls_name} dist={dist_px:.0f}px "
                             f"arrow={arrow.angle_deg:+.0f}° target={target_deg:+.0f}° err={err_deg:+.0f}°"
                         )
-                    if abs(err_deg) > 40.0 and dist_px > 8.0 and now >= close_aim_until:
+                    if abs(err_deg) > 40.0 and dist_px > 5.0 and now >= close_aim_until:
                         # Rotate toward target without sprinting in the wrong direction
                         touch.set_joystick(0.0, -0.30)
                         turned_deg = touch.look_delta_deg(err_deg)
@@ -426,22 +446,20 @@ class GatherLoopAction(CustomAction):
                     else:
                         turned_deg = touch.look_delta_deg(err_deg)
                         expected_angle = wrap_180(arrow.angle_deg + turned_deg)
-                        if dist_px <= 8.0 and now >= close_cooldown_until:
-                            close_aim_until = now + 1.6
-                            close_cooldown_until = now + 2.8
+                        if dist_px <= 5.0 and now >= close_cooldown_until:
+                            close_aim_until = now + 1.4
+                            close_cooldown_until = now + 2.6
                         if now < close_aim_until:
-                            # Committed close-range aim window: stay still and sweep slightly to expose '等级' banner
+                            # Right beside persimmon tree: stay still and sweep gently to expose '等级' banner
                             touch.stop_joystick()
                             sweep_turn = touch.look_delta_deg(20.0 * close_sweep_dir)
                             expected_angle = wrap_180(expected_angle + sweep_turn)
                             if frames % 3 == 0:
                                 close_sweep_dir *= -1.0
                             time.sleep(0.06)
-                        elif dist_px <= 16.0:
-                            # Gentle final approach step to prevent sprinting past the tree trunk
-                            touch.set_joystick(0.0, -0.75)
-                            time.sleep(0.16)
-                            touch.stop_joystick()
+                        elif dist_px <= 15.0:
+                            # Smooth gentle glide into chopping distance without stopping 4m short
+                            touch.set_joystick(0.0, -0.58)
                         else:
                             touch.set_joystick(0.0, -1.0)
                 elif (now - last_close_t) <= 2.5:

@@ -110,7 +110,7 @@ def _match_candidates(
 def detect_player_arrow(
     mm_bgr: np.ndarray,
     center_norm: tuple[float, float] = (0.5, 0.5),
-    patch_radius_norm: float = 0.14,
+    patch_radius_norm: float = 0.105,
     min_confidence: float = 0.62,
     expected_angle_deg: float | None = None,
     window_deg: float = 45.0,
@@ -119,10 +119,10 @@ def detect_player_arrow(
     h, w = mm_bgr.shape[:2]
     cx = int(round(center_norm[0] * w))
     cy = int(round(center_norm[1] * h))
-    r = max(18, int(round(patch_radius_norm * min(h, w))))
+    r = max(16, int(round(patch_radius_norm * min(h, w))))
 
     x1, y1 = max(0, cx - r), max(0, cy - r)
-    x2, y2 = min(w, cx + r), min(h, cy + r)
+    x2, y2 = min(w, cx + r + 1), min(h, cy + r + 1)
     patch = mm_bgr[y1:y2, x1:x2]
     if patch.shape[0] < 25 or patch.shape[1] < 25:
         return None
@@ -130,7 +130,7 @@ def detect_player_arrow(
     hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV).astype(np.float32)
     v_norm = hsv[:, :, 2] / 255.0
     s_norm = hsv[:, :, 1] / 255.0
-    score_map = np.clip(v_norm * (1.0 - 0.55 * s_norm), 0.0, 1.0)
+    score_map = np.clip(v_norm * (1.0 - 1.5 * s_norm), 0.0, 1.0)
 
     all_templates = _build_rotated_templates()
     if expected_angle_deg is not None:
@@ -194,15 +194,23 @@ def detect_partial_persimmons(mm_bgr: np.ndarray) -> list[tuple[float, float, in
     b = mm_bgr[:, :, 0].astype(np.int16)
     g = mm_bgr[:, :, 1].astype(np.int16)
     r = mm_bgr[:, :, 2].astype(np.int16)
-    mask = (
-        inside
-        & (hsv[:, :, 0] >= 30)
+    day_mask = (
+        (hsv[:, :, 0] >= 30)
         & (hsv[:, :, 0] <= 48)
         & (hsv[:, :, 1] >= 58)
         & (hsv[:, :, 2] >= 135)
         & ((g - b) >= 32)
         & ((g - r) >= 6)
     )
+    night_mask = (
+        (hsv[:, :, 0] >= 27)
+        & (hsv[:, :, 0] <= 48)
+        & (hsv[:, :, 1] >= 75)
+        & (hsv[:, :, 2] >= 145)
+        & ((g - b) >= 44)
+        & ((g - r) >= -4)
+    )
+    mask = inside & (day_mask | night_mask)
     n, _, stats, cents = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
     hits: list[tuple[float, float, int]] = []
     for i in range(1, n):

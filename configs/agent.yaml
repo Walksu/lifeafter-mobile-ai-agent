@@ -6,7 +6,7 @@ vision:
   interact_model: "models/interact_ov/best.xml"
   interact_classes: ["gather_btn"]
   imgsz: 256
-  conf_threshold: 0.40
+  conf_threshold: 0.50
 
 gather:
   target_classes: ["crop_plant"]
