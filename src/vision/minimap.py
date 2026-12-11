@@ -13,6 +13,20 @@ import numpy as np
 from src.common.io_utils import PROJECT_ROOT, imread_unicode
 
 DEFAULT_TEMPLATE_PATH = PROJECT_ROOT / "assets" / "templates" / "player_arrow_canon.png"
+PERSIMMON_TEMPLATE_PATH = PROJECT_ROOT / "assets" / "templates" / "mm_crop_plant.png"
+
+
+@lru_cache(maxsize=2)
+def _persimmon_half_templates(
+    template_path: str = str(PERSIMMON_TEMPLATE_PATH),
+) -> tuple[tuple[np.ndarray, float], ...]:
+    p = Path(template_path)
+    if not p.exists():
+        return ()
+    full = imread_unicode(p)
+    if full.shape[0] < 12 or full.shape[1] < 10:
+        return ()
+    return ((full[:8, :], 3.0), (full[6:, :], -3.0))
 
 
 @dataclass
@@ -224,4 +238,25 @@ def detect_partial_persimmons(mm_bgr: np.ndarray) -> list[tuple[float, float, in
         bh = int(stats[i, cv2.CC_STAT_HEIGHT])
         if 12 <= area <= 170 and bw <= 20 and bh <= 20:
             hits.append((float(cents[i][0]), float(cents[i][1]), area))
+
+    # Also match half-templates inside inner ~24px radius where game fades icons to ~45% opacity
+    for tmpl, dy_off in _persimmon_half_templates():
+        th, tw = tmpl.shape[:2]
+        if h < th or w < tw:
+            continue
+        res = cv2.matchTemplate(mm_bgr, tmpl, cv2.TM_CCOEFF_NORMED)
+        ys, xs = np.where(res >= 0.70)
+        for y, x in zip(ys, xs):
+            px = float(x + tw * 0.5)
+            py = float(y + th * 0.5 + dy_off)
+            d = math.hypot(px - cx, py - cy)
+            if not (2.0 <= d <= 24.0):
+                continue
+            patch = mm_bgr[int(y) : int(y + th), int(x) : int(x + tw)]
+            ph = hsv[int(y) : int(y + th), int(x) : int(x + tw)]
+            gb = float(np.mean(patch[:, :, 1].astype(np.int16) - patch[:, :, 0].astype(np.int16)))
+            hmed = float(np.median(ph[:, :, 0]))
+            if gb >= 12.0 and 18.0 <= hmed <= 52.0:
+                if all(math.hypot(px - hx, py - hy) > 12.0 for hx, hy, _ in hits):
+                    hits.append((px, py, 32))
     return hits

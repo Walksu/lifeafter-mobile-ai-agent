@@ -30,8 +30,8 @@ rois:
 
   # Jump / climb button on bottom-right
   jump_button:
-    x: 0.915
-    y: 0.720
+    x: 0.905
+    y: 0.695
 
   # Top-left player green HP bar (excluding numeric text on far right)
   hp_bar:

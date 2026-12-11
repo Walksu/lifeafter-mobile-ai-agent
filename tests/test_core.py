@@ -151,6 +151,14 @@ class CoreVisionAndParserTests(unittest.TestCase):
         self.assertEqual(detect_partial_persimmons(imread_unicode(ds / "mm_00855.png")), [])
         self.assertEqual(detect_partial_persimmons(imread_unicode(ds / "mm_01052.png")), [])
 
+        zoom4 = PROJECT_ROOT / "logs" / "live_end_mm_zoom4.png"
+        if zoom4.exists():
+            import cv2
+
+            mm_z4 = cv2.resize(imread_unicode(zoom4), (160, 168), interpolation=cv2.INTER_AREA)
+            hits_z4 = detect_partial_persimmons(mm_z4)
+            self.assertGreaterEqual(len(hits_z4), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

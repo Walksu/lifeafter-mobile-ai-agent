@@ -573,8 +573,8 @@ class GatherLoopAction(CustomAction):
                     progress_anchor_t = now
                     touch.set_joystick(0.0, -1.0)
                     turned_deg = 0.0
-                    if frames % 6 == 0:
-                        turned_deg = touch.look_delta_deg(18.0)
+                    if frames % 28 == 0:
+                        turned_deg = touch.look_delta_deg(26.0)
                     if arrow is not None:
                         expected_angle = wrap_180(arrow.angle_deg + turned_deg)
                     else:
@@ -588,12 +588,12 @@ class GatherLoopAction(CustomAction):
 
                 # 4) Stuck watchdog based on real minimap terrain movement
                 stuck_elapsed = now - last_move_t
-                if stuck_elapsed >= stuck_warn_sec and not wiggled:
+                if stuck_elapsed >= min(stuck_warn_sec, 2.4) and not wiggled:
                     wiggled = True
                     jmp = self.roi_cfg["rois"].get("jump_button")
                     if jmp:
-                        touch.tap_norm(jmp["x"], jmp["y"], hold_ms=60)
-                    touch.set_joystick(0.85, -0.55)
+                        touch.tap_norm(jmp["x"], jmp["y"], hold_ms=70)
+                    touch.set_joystick(0.75, -0.65)
                     time.sleep(0.35)
                 elif stuck_elapsed >= stuck_rescue_sec:
                     self.session.exit_reason = "STUCK_OBSTACLE"
