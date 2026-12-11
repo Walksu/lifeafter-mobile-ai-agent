@@ -280,6 +280,8 @@ class GatherLoopAction(CustomAction):
         close_sweep_dir = 1.0
         prev_target_xy: tuple[float, float] | None = None
         prev_target_t = 0.0
+        prev_target_dist = 999.0
+        blind_commit_start = 0.0
         anchor_mm: np.ndarray | None = None
         anchor_mm_t = t_start
         expected_angle: float | None = None
@@ -407,6 +409,8 @@ class GatherLoopAction(CustomAction):
                     last_close_t = 0.0
                     close_engage_start = 0.0
                     prev_target_xy = None
+                    prev_target_dist = 999.0
+                    blind_commit_start = 0.0
                     anchor_mm = None
                     continue
 
@@ -415,13 +419,33 @@ class GatherLoopAction(CustomAction):
                 active_prev = prev_target_xy if (now - prev_target_t) <= 1.2 else None
                 target = self._find_nearest_target(mm_crop, prev_target=active_prev)
 
+                # If our close target (<=15px) just slid under the player arrow, don't let another far tree trigger a U-turn!
+                if (
+                    target is not None
+                    and prev_target_xy is not None
+                    and prev_target_dist <= 15.0
+                    and (now - prev_target_t) <= 2.2
+                    and math.hypot(target[0] - prev_target_xy[0], target[1] - prev_target_xy[1]) > 22.0
+                ):
+                    if blind_commit_start <= 0.0:
+                        blind_commit_start = now
+                    if (now - blind_commit_start) <= 2.2:
+                        target = None
+                    else:
+                        prev_target_xy = None
+                        prev_target_dist = 999.0
+                        blind_commit_start = 0.0
+                elif target is not None:
+                    blind_commit_start = 0.0
+
                 if arrow is not None and target is not None:
                     last_target_t = now
                     mh, mw = mm_crop.shape[:2]
                     tx, ty, cls_name = target
+                    dist_px = math.hypot(tx - mw * 0.5, ty - mh * 0.5)
                     prev_target_xy = (tx, ty)
                     prev_target_t = now
-                    dist_px = math.hypot(tx - mw * 0.5, ty - mh * 0.5)
+                    prev_target_dist = dist_px
                     if dist_px <= 22.0:
                         last_close_t = now
                     if dist_px <= 14.0:
@@ -437,6 +461,8 @@ class GatherLoopAction(CustomAction):
                             close_engage_start = 0.0
                             last_close_t = 0.0
                             prev_target_xy = None
+                            prev_target_dist = 999.0
+                            blind_commit_start = 0.0
                             expected_angle = None
                             anchor_mm = None
                             last_move_t = time.perf_counter()
@@ -479,12 +505,12 @@ class GatherLoopAction(CustomAction):
                         else:
                             touch.set_joystick(0.0, -1.0)
                 elif (now - last_close_t) <= 2.5:
-                    if (now - last_close_t) <= 0.65:
-                        # Continue final steps forward if close icon momentarily flickered under another icon
-                        touch.set_joystick(0.0, -0.55)
+                    if (now - last_close_t) <= 1.15:
+                        # Continue final steps forward straight into trunk after close icon slid under arrow
+                        touch.set_joystick(0.0, -0.60)
                         turned_deg = 0.0
                     else:
-                        # Target icon just disappeared under player arrow: pause and sweep +-25 deg to lock tree trunk
+                        # Stop at trunk and sweep +-25 deg to lock '等级' banner
                         touch.stop_joystick()
                         turned_deg = touch.look_delta_deg(25.0 * close_sweep_dir)
                         if frames % 3 == 0:
@@ -492,7 +518,7 @@ class GatherLoopAction(CustomAction):
                     if arrow is not None:
                         expected_angle = wrap_180(arrow.angle_deg + turned_deg)
                     if frames % 5 == 1:
-                        print("[GatherLoop] close-range aim sweep for persimmon trunk...")
+                        print("[GatherLoop] close-range commit/sweep for persimmon trunk...")
                 else:
                     touch.set_joystick(0.0, -1.0)
                     turned_deg = 0.0
