@@ -167,6 +167,7 @@ class GatherLoopAction(CustomAction):
         self,
         mm_bgr: np.ndarray,
         prev_target: tuple[float, float] | None = None,
+        blocked_bearing_deg: float | None = None,
     ) -> tuple[float, float, str] | None:
         h, w = mm_bgr.shape[:2]
         cx, cy = w * 0.5, h * 0.5
@@ -199,7 +200,12 @@ class GatherLoopAction(CustomAction):
                 if (prev_target is not None and math.hypot(tx - prev_target[0], ty - prev_target[1]) <= 22.0)
                 else 0.0
             )
-            return dist + water_pen - sticky_bonus
+            block_pen = 0.0
+            if blocked_bearing_deg is not None:
+                c_deg = math.degrees(math.atan2(tx - cx, -(ty - cy)))
+                if abs(angle_diff_deg(c_deg, blocked_bearing_deg)) <= 50.0:
+                    block_pen = 80.0
+            return dist + water_pen + block_pen - sticky_bonus
 
         return min(candidates, key=_cost)
 
@@ -282,6 +288,11 @@ class GatherLoopAction(CustomAction):
         prev_target_t = 0.0
         prev_target_dist = 999.0
         blind_commit_start = 0.0
+        progress_anchor_dist = 999.0
+        progress_anchor_t = t_start
+        blocked_bearing: float | None = None
+        blocked_until = 0.0
+        bypass_side = -1.0
         anchor_mm: np.ndarray | None = None
         anchor_mm_t = t_start
         expected_angle: float | None = None
@@ -411,13 +422,16 @@ class GatherLoopAction(CustomAction):
                     prev_target_xy = None
                     prev_target_dist = 999.0
                     blind_commit_start = 0.0
+                    progress_anchor_dist = 999.0
+                    progress_anchor_t = last_move_t
                     anchor_mm = None
                     continue
 
                 # 3) Minimap arrow (temporal +-45 deg window) + target check
                 arrow = detect_player_arrow(mm_crop, expected_angle_deg=expected_angle, window_deg=45.0)
                 active_prev = prev_target_xy if (now - prev_target_t) <= 1.2 else None
-                target = self._find_nearest_target(mm_crop, prev_target=active_prev)
+                active_blocked = blocked_bearing if now < blocked_until else None
+                target = self._find_nearest_target(mm_crop, prev_target=active_prev, blocked_bearing_deg=active_blocked)
 
                 # If our close target (<=15px) just slid under the player arrow, don't let another far tree trigger a U-turn!
                 if (
@@ -470,6 +484,39 @@ class GatherLoopAction(CustomAction):
                     else:
                         close_engage_start = 0.0
                     target_deg = math.degrees(math.atan2(tx - mw * 0.5, -(ty - mh * 0.5)))
+                    if dist_px > 14.0:
+                        if dist_px <= progress_anchor_dist - 2.5 or (now - progress_anchor_t) > 10.0:
+                            progress_anchor_dist = dist_px
+                            progress_anchor_t = now
+                        elif (now - progress_anchor_t) >= 5.5:
+                            print(f"[GatherLoop] Cliff/wall blocking bearing {target_deg:+.0f}° (dist={dist_px:.0f}px unchanged); bypassing...")
+                            blocked_bearing = target_deg
+                            blocked_until = now + 8.5
+                            touch.set_joystick(0.0, 1.0)
+                            time.sleep(0.55)
+                            touch.stop_joystick()
+                            touch.set_joystick(0.0, -0.35)
+                            for _ in range(5):
+                                touch.look_delta_deg(75.0 * bypass_side)
+                            touch.stop_joystick()
+                            jmp = self.roi_cfg["rois"].get("jump_button")
+                            if jmp:
+                                touch.tap_norm(jmp["x"], jmp["y"], hold_ms=60)
+                            touch.set_joystick(0.30 * bypass_side, -0.95)
+                            time.sleep(1.5)
+                            touch.stop_joystick()
+                            bypass_side *= -1.0
+                            prev_target_xy = None
+                            prev_target_dist = 999.0
+                            progress_anchor_dist = 999.0
+                            progress_anchor_t = time.perf_counter()
+                            expected_angle = None
+                            anchor_mm = None
+                            last_move_t = progress_anchor_t
+                            continue
+                    else:
+                        progress_anchor_dist = 999.0
+                        progress_anchor_t = now
                     err_deg = angle_diff_deg(target_deg, arrow.angle_deg)
                     if frames % 4 == 1:
                         print(

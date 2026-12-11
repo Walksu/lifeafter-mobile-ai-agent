@@ -100,7 +100,7 @@ class SlowVlmRescueAction(CustomAction):
                 print(
                     f"[SlowVlmRescue] Local VLM offline/unavailable (reason={self.session.exit_reason}); running safe detour."
                 )
-                self._deterministic_detour(touch, self.roi_cfg)
+                self._deterministic_detour(touch, self.roi_cfg, side=1.0 if (self.session.detour_rescues % 2 == 0) else -1.0)
             else:
                 source = "vlm"
                 action_name = decision.action
@@ -113,7 +113,7 @@ class SlowVlmRescueAction(CustomAction):
                 elif decision.action == "back":
                     ctrl.post_click_key(4).wait()
                 elif decision.action == "unstuck":
-                    self._deterministic_detour(touch, self.roi_cfg)
+                    self._deterministic_detour(touch, self.roi_cfg, side=1.0 if (self.session.detour_rescues % 2 == 0) else -1.0)
                 elif decision.action == "wait":
                     time.sleep(1.2)
                 elif decision.action == "done":
@@ -143,20 +143,22 @@ class SlowVlmRescueAction(CustomAction):
             touch.release_all()
 
     @staticmethod
-    def _deterministic_detour(touch: TouchHarness, roi_cfg: dict[str, Any]) -> None:
-        """Back out of any tree/rock wedge, turn ~120 deg, and strafe clear."""
+    def _deterministic_detour(touch: TouchHarness, roi_cfg: dict[str, Any], side: float = 1.0) -> None:
+        """Back out of any cliff/tree wedge, rotate ~105 deg with creep, and sprint clear."""
         touch.set_joystick(0.0, 1.0)
-        time.sleep(0.55)
+        time.sleep(0.60)
         touch.stop_joystick()
         time.sleep(0.08)
 
-        for _ in range(2):
-            touch.look_delta_deg(85.0)
-            time.sleep(0.08)
+        touch.set_joystick(0.0, -0.35)
+        for _ in range(5):
+            touch.look_delta_deg(75.0 * side)
+        touch.stop_joystick()
+        time.sleep(0.06)
 
         jmp = roi_cfg["rois"].get("jump_button")
         if jmp:
             touch.tap_norm(jmp["x"], jmp["y"], hold_ms=60)
-        touch.set_joystick(0.40, -0.92)
-        time.sleep(1.0)
+        touch.set_joystick(0.35 * side, -0.94)
+        time.sleep(1.6)
         touch.stop_joystick()
