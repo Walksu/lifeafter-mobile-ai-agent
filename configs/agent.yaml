@@ -23,11 +23,19 @@ gather:
   no_target_timeout_sec: 14.0
   gather_hold_ms: 85
   post_gather_wait_sec: 2.2
+  enable_obstacle_avoidance: true      # Use 3D viewport + minimap-cone obstacle assessment
+  blocked_sector_sec: 25.0             # Memory duration for unreachable target bearings
+  dispersal_walk_sec: 2.8              # Wide dispersal walk duration when sector is blocked/empty
+  fine_aim_deadzone_deg: 4.0           # Close-range IBVS aiming deadzone
 
 combat:
-  enable_hp_escape: true               # Break gathering & sprint away when attacked by wolves/infected
-  hp_drop_escape_delta: 0.08           # Trigger flee if HP drops >= 8% within 2s
-  hp_low_threshold: 0.35               # Trigger flee if HP drops below 35%
+  enable_active_combat: true           # Fight & kill zombies/bears unless HP drops critically low
+  enable_hp_escape: true               # Fallback sprint away when HP drops critically low
+  hp_drop_escape_delta: 0.08           # Trigger combat/escape if HP drops >= 8% within 2s
+  hp_low_threshold: 0.35               # Legacy low-HP warning threshold
+  hp_critical_flee_threshold: 0.25     # Sprint escape when HP drops below 25%
+  combat_max_sec: 18.0                 # Max single combat engagement duration before disengage
+  combat_burst_taps: 4                 # Attack taps per strafe/kite burst
   flee_duration_sec: 2.5
 
 vlm:

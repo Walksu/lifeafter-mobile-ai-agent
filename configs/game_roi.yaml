@@ -33,6 +33,21 @@ rois:
     x: 0.905
     y: 0.695
 
+  # Quick-swap firearm slot (right-middle below main weapon box, seen at 0.915,0.505)
+  quick_gun_button:
+    x: 0.915
+    y: 0.505
+
+  # Quick-select melee knife button (bottom-right left of main fist)
+  quick_knife_button:
+    x: 0.736
+    y: 0.856
+
+  # World map top-right close 'X' button (seen in check_opt2_pos.png)
+  world_map_close:
+    x: 0.916
+    y: 0.068
+
   # Top-left player green HP bar (excluding numeric text on far right)
   hp_bar:
     x1: 0.103

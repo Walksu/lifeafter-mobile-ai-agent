@@ -35,7 +35,8 @@ def estimate_hp_ratio(frame_bgr: np.ndarray, hp_roi: dict[str, float]) -> float 
     # Dark bar track pixels (unfilled right part when HP < 100%)
     dark_track = (hsv[:, :, 2] <= 55) & (hsv[:, :, 1] <= 90)
 
-    col_green = np.mean(green, axis=0) >= 0.30
+    # Require >= 8% green height per column so overlaid white HP digits (e.g. '2586') do not mask filled tail
+    col_green = np.mean(green, axis=0) >= 0.08
     col_bar = col_green | (np.mean(dark_track, axis=0) >= 0.35)
     # Require >= 45% of ROI columns to look like either green HP or dark bar track
     if float(np.mean(col_bar)) < 0.45:

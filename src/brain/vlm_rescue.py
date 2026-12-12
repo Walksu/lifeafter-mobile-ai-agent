@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -16,8 +16,21 @@ from src.brain.gather_loop import SessionState
 from src.brain.slow_vlm import LocalVlmClient
 from src.common.io_utils import PROJECT_ROOT
 from src.control.touch_harness import TouchHarness
+from src.vision.obstacle import assess_forward_obstacles
 
 METRICS_PATH = PROJECT_ROOT / "logs" / "rescue_metrics.jsonl"
+
+
+def _sleep_interruptible(duration_sec: float, stop_cb: Callable[[], bool] | None = None, slice_sec: float = 0.15) -> bool:
+    """Sleep in short slices; return True if interrupted by stop_cb."""
+    deadline = time.perf_counter() + max(0.0, duration_sec)
+    while True:
+        if stop_cb and stop_cb():
+            return True
+        rem = deadline - time.perf_counter()
+        if rem <= 0.0:
+            return False
+        time.sleep(min(slice_sec, rem))
 
 
 def _thumb_mad(a: np.ndarray, b: np.ndarray) -> float:
@@ -88,10 +101,15 @@ class SlowVlmRescueAction(CustomAction):
             h, w = frame_before.shape[:2]
             touch.sync_dimensions(w, h)
 
+            stop_cb = lambda: bool(self.session.stop_requested or context.tasker.stopping)
             decision = self.vlm.decide(
                 frame_before,
                 f"exit_reason={self.session.exit_reason}, consecutive_rescues={self.session.consecutive_rescues}",
             )
+            if stop_cb():
+                self.session.exit_reason = "USER_STOP"
+                context.override_next(argv.node_name, ["StopGatherSafely"])
+                return CustomAction.RunResult(success=True)
 
             if decision is None:
                 source = "detour"
@@ -100,7 +118,13 @@ class SlowVlmRescueAction(CustomAction):
                 print(
                     f"[SlowVlmRescue] Local VLM offline/unavailable (reason={self.session.exit_reason}); running safe detour."
                 )
-                self._deterministic_detour(touch, self.roi_cfg, side=1.0 if (self.session.detour_rescues % 2 == 0) else -1.0)
+                self._deterministic_detour(
+                    touch,
+                    self.roi_cfg,
+                    side=1.0 if (self.session.detour_rescues % 2 == 0) else -1.0,
+                    frame_bgr=frame_before,
+                    stop_cb=stop_cb,
+                )
             else:
                 source = "vlm"
                 action_name = decision.action
@@ -113,14 +137,23 @@ class SlowVlmRescueAction(CustomAction):
                 elif decision.action == "back":
                     ctrl.post_click_key(4).wait()
                 elif decision.action == "unstuck":
-                    self._deterministic_detour(touch, self.roi_cfg, side=1.0 if (self.session.detour_rescues % 2 == 0) else -1.0)
+                    self._deterministic_detour(
+                        touch,
+                        self.roi_cfg,
+                        side=1.0 if (self.session.detour_rescues % 2 == 0) else -1.0,
+                        frame_bgr=frame_before,
+                        stop_cb=stop_cb,
+                    )
                 elif decision.action == "wait":
-                    time.sleep(1.2)
+                    _sleep_interruptible(1.2, stop_cb)
                 elif decision.action == "done":
                     context.override_next(argv.node_name, ["StopGatherSafely"])
                     return CustomAction.RunResult(success=True)
 
-            time.sleep(0.55)
+            if _sleep_interruptible(0.55, stop_cb):
+                self.session.exit_reason = "USER_STOP"
+                context.override_next(argv.node_name, ["StopGatherSafely"])
+                return CustomAction.RunResult(success=True)
             mad = 0.0
             if ctrl.post_screencap().wait().succeeded:
                 mad = _thumb_mad(frame_before, ctrl.cached_image)
@@ -137,28 +170,49 @@ class SlowVlmRescueAction(CustomAction):
                     self.session.detour_successes += 1
             self._record_metric(source, action_name, mad, effective, reason)
 
+            if stop_cb():
+                self.session.exit_reason = "USER_STOP"
+                context.override_next(argv.node_name, ["StopGatherSafely"])
+                return CustomAction.RunResult(success=True)
             context.override_next(argv.node_name, ["GatherFieldLoop"])
             return CustomAction.RunResult(success=True)
         finally:
             touch.release_all()
 
     @staticmethod
-    def _deterministic_detour(touch: TouchHarness, roi_cfg: dict[str, Any], side: float = 1.0) -> None:
-        """Back out of any cliff/tree wedge, rotate ~105 deg with creep, and sprint clear."""
+    def _deterministic_detour(
+        touch: TouchHarness,
+        roi_cfg: dict[str, Any],
+        side: float = 1.0,
+        frame_bgr: np.ndarray | None = None,
+        stop_cb: Callable[[], bool] | None = None,
+    ) -> None:
+        """Back out of any cliff/tree wedge, turn toward clearer corridor, and sprint clear."""
+        if frame_bgr is not None:
+            obs = assess_forward_obstacles(frame_bgr, None, None)
+            left_c, _, right_c = obs.clearance_scores
+            if abs(right_c - left_c) >= 0.05:
+                side = 1.0 if right_c > left_c else -1.0
+
         touch.set_joystick(0.0, 1.0)
-        time.sleep(0.60)
+        if _sleep_interruptible(0.60, stop_cb):
+            touch.stop_joystick()
+            return
         touch.stop_joystick()
-        time.sleep(0.08)
+        if _sleep_interruptible(0.08, stop_cb):
+            return
 
         touch.set_joystick(0.0, -0.35)
         for _ in range(5):
+            if stop_cb and stop_cb():
+                touch.stop_joystick()
+                return
             touch.look_delta_deg(75.0 * side)
         touch.stop_joystick()
-        time.sleep(0.06)
+        if _sleep_interruptible(0.06, stop_cb):
+            return
 
-        jmp = roi_cfg["rois"].get("jump_button")
-        if jmp:
-            touch.tap_norm(jmp["x"], jmp["y"], hold_ms=60)
+        touch.tap_roi("jump_button", hold_ms=60)
         touch.set_joystick(0.35 * side, -0.94)
-        time.sleep(1.6)
+        _sleep_interruptible(1.6, stop_cb)
         touch.stop_joystick()
