@@ -820,15 +820,15 @@ class GatherLoopAction(CustomAction):
                     target_deg = math.degrees(math.atan2(tx - mw * 0.5, -(ty - mh * 0.5)))
                     err_deg = angle_diff_deg(target_deg, arrow.angle_deg)
 
-                    if dist_px <= 15.0 and abs(err_deg) <= 35.0:
+                    if dist_px <= 15.0 and abs(err_deg) <= 25.0:
                         last_close_t = now
 
                     if dist_px <= 14.0:
                         if close_engage_start <= 0.0:
                             close_engage_start = now
-                        elif (now - close_engage_start) >= 6.5:
+                        elif (now - close_engage_start) >= 8.5:
                             print(
-                                f"[GatherLoop] Close-range target unharvestable after 6.5s; blocking bearing {target_deg:+.0f}° and dispersing."
+                                f"[GatherLoop] Close-range target unharvestable after 8.5s; blocking bearing {target_deg:+.0f}° and dispersing."
                             )
                             blocked_sectors.append((target_deg, now + blocked_sector_sec))
                             disp_res, expected_angle, disp_c, disp_f = self._wide_dispersal_walk(
@@ -873,10 +873,11 @@ class GatherLoopAction(CustomAction):
                             progress_anchor_t = now
                         stalled = (now - progress_anchor_t) >= 4.5
 
+                        approaching_clear_tree = (dist_px <= 20.0) and (abs(err_deg) <= 35.0)
                         obs_blocking = obs is not None and (
                             obs.water_ahead
-                            or obs.cliff_or_wall
-                            or (obs.center_blocked and obs.clearance_scores[1] < 0.42)
+                            or (obs.cliff_or_wall and not approaching_clear_tree)
+                            or ((not approaching_clear_tree) and obs.center_blocked and obs.clearance_scores[1] < 0.42)
                         )
                         if obs_blocking:
                             obstacle_streak += 1
@@ -947,49 +948,54 @@ class GatherLoopAction(CustomAction):
 
                     # Close-range IBVS trunk lock + fine aiming (dist <= 14px)
                     if dist_px <= 14.0:
-                        if obs is not None and obs.water_ahead:
+                        if obs is not None and obs.water_ahead and ray_water_ratio(mm_crop, tx, ty) >= 0.45:
                             blocked_sectors.append((target_deg, now + blocked_sector_sec))
                             touch.stop_joystick()
                             turned = touch.look_delta_deg(obs.recommended_turn_deg or 90.0)
                             expected_angle = wrap_180(arrow.angle_deg + turned)
                             continue
 
-                        if abs(err_deg) > 45.0:
-                            # Facing away / passed tree: ignore trunk_dx and turn back toward minimap err_deg first
+                        if abs(err_deg) > 22.0:
+                            # Align heading first before walking closer so we never brush past the tree
                             touch.stop_joystick()
                             turned_deg = touch.look_delta_deg(err_deg)
                             if abs(err_deg) > 75.0 and not self._should_stop(context):
                                 turned_deg += touch.look_delta_deg(err_deg - turned_deg)
                             expected_angle = wrap_180(arrow.angle_deg + turned_deg)
+                        elif abs(err_deg) > 12.0:
+                            turned_deg = touch.look_delta_deg(err_deg, fine=True)
+                            expected_angle = wrap_180(arrow.angle_deg + turned_deg)
+                            touch.set_joystick(0.0, -0.22)
                         else:
                             trunk_dx = detect_persimmon_trunk_offset(frame)
-                            if trunk_dx is not None:
+                            if trunk_dx is not None and abs(trunk_dx) <= 0.28:
                                 if abs(trunk_dx) > 0.08:
                                     turned_deg = touch.aim_screen_dx(trunk_dx)
                                     expected_angle = wrap_180(arrow.angle_deg + turned_deg)
                                 else:
                                     expected_angle = arrow.angle_deg
-                                if dist_px <= 5.0 and abs(trunk_dx) <= 0.22:
-                                    touch.set_joystick(0.0, -0.45)
+                                if dist_px <= 6.5 and abs(trunk_dx) <= 0.22:
+                                    touch.set_joystick(0.0, -0.42)
                                 elif abs(trunk_dx) <= 0.25:
-                                    touch.set_joystick(0.0, -0.60)
+                                    touch.set_joystick(0.0, -0.58)
                                 else:
                                     touch.set_joystick(0.0, -0.25)
                             else:
                                 turned_deg = touch.look_delta_deg(err_deg, fine=True)
                                 expected_angle = wrap_180(arrow.angle_deg + turned_deg)
-                                if dist_px <= 5.0 and now >= close_cooldown_until:
+                                if dist_px <= 6.5 and now >= close_cooldown_until:
                                     close_aim_until = now + 1.2
                                     close_cooldown_until = now + 2.6
                                 if now < close_aim_until:
                                     touch.stop_joystick()
-                                    sweep_turn = touch.look_delta_deg(18.0 * close_sweep_dir, fine=True)
+                                    sweep_turn = touch.look_delta_deg(16.0 * close_sweep_dir, fine=True)
                                     expected_angle = wrap_180(expected_angle + sweep_turn)
                                     if frames % 3 == 0:
                                         close_sweep_dir *= -1.0
-                                    time.sleep(0.06)
+                                    if self._sleep_interruptible(context, 0.06):
+                                        break
                                 else:
-                                    touch.set_joystick(0.0, -0.58)
+                                    touch.set_joystick(0.0, -0.45 if dist_px <= 6.5 else -0.60)
                     elif abs(err_deg) > 40.0 and dist_px > 5.0 and now >= close_aim_until:
                         touch.set_joystick(0.0, -0.30)
                         turned_deg = touch.look_delta_deg(err_deg)
@@ -1006,15 +1012,15 @@ class GatherLoopAction(CustomAction):
 
                 elif (now - last_close_t) <= 2.5:
                     trunk_dx = detect_persimmon_trunk_offset(frame)
-                    if trunk_dx is not None:
+                    if trunk_dx is not None and abs(trunk_dx) <= 0.28:
                         turned_deg = touch.aim_screen_dx(trunk_dx) if abs(trunk_dx) > 0.08 else 0.0
-                        touch.set_joystick(0.0, -0.58 if abs(trunk_dx) <= 0.25 else -0.22)
-                    elif (now - last_close_t) <= 1.15:
-                        touch.set_joystick(0.0, -0.60)
+                        touch.set_joystick(0.0, -0.50 if abs(trunk_dx) <= 0.22 else -0.22)
+                    elif (now - last_close_t) <= 1.25:
+                        touch.set_joystick(0.0, -0.52)
                         turned_deg = 0.0
                     else:
                         touch.stop_joystick()
-                        turned_deg = touch.look_delta_deg(22.0 * close_sweep_dir, fine=True)
+                        turned_deg = touch.look_delta_deg(18.0 * close_sweep_dir, fine=True)
                         if frames % 3 == 0:
                             close_sweep_dir *= -1.0
                     if arrow is not None:

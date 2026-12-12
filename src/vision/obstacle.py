@@ -73,15 +73,20 @@ def _viewport_layout(
     y_norm = _VP_Y1 + (np.arange(vp_h, dtype=np.float32) + 0.5) * (span_y / vp_h)
     below_horizon = (y_norm >= 0.34)[:, None]
 
-    # Exclude third-person character silhouette [x: 0.385..0.495, y: 0.46..0.72]
-    # and the optional thin server announcement banner [y: 0.22..0.28]
+    # Exclude third-person character/backpack silhouette [x: 0.36..0.51, y: 0.44..0.72],
+    # bottom-center chat window [x: 0.34..0.63, y: 0.61..0.72], and server notice banner [y: 0.22..0.28]
     valid = np.ones((vp_h, vp_w), dtype=bool)
-    px1 = max(0, int(round((0.385 - _VP_X1) / span_x * vp_w)))
-    px2 = min(vp_w, int(round((0.495 - _VP_X1) / span_x * vp_w)))
-    py1 = max(0, int(round((0.46 - _VP_Y1) / span_y * vp_h)))
+    px1 = max(0, int(round((0.36 - _VP_X1) / span_x * vp_w)))
+    px2 = min(vp_w, int(round((0.51 - _VP_X1) / span_x * vp_w)))
+    py1 = max(0, int(round((0.44 - _VP_Y1) / span_y * vp_h)))
     valid[py1:, px1:px2] = False
 
-    ay1 = max(0, int(round((0.22 - _VP_Y1) / span_y * vp_h)))
+    cx_chat1 = max(0, int(round((0.34 - _VP_X1) / span_x * vp_w)))
+    cx_chat2 = min(vp_w, int(round((0.63 - _VP_X1) / span_x * vp_w)))
+    cy_chat1 = max(0, int(round((0.61 - _VP_Y1) / span_y * vp_h)))
+    valid[cy_chat1:, cx_chat1:cx_chat2] = False
+
+    ay1 = max(0, int(round((0.22 - _VP_Y1) / span_y * vp_w)))
     ay2 = min(vp_h, int(round((0.28 - _VP_Y1) / span_y * vp_h)))
     valid[ay1:ay2, :] = False
 
@@ -214,8 +219,8 @@ def assess_forward_obstacles(
     )
     dark_car_part = (v_ch < 50) & (s_ch < 100)
 
-    # Walkable warm earth / autumn grass / lush green grass
-    warm_gnd = (h_ch >= 8) & (h_ch <= 42) & (s_ch >= 115) & (r > b + 6)
+    # Walkable warm earth / autumn grass / lush green grass (exclude night walls V<52 and neutral rock)
+    warm_gnd = (h_ch >= 8) & (h_ch <= 42) & (s_ch >= 88) & (r > b + 14) & (v_ch >= 52)
     green_gnd = (h_ch >= 35) & (h_ch <= 75) & (s_ch >= 75) & (g > b + 8) & (g >= r - 4)
     walkable_px = (warm_gnd | green_gnd) & (~yellow_panel)
 
@@ -245,6 +250,7 @@ def assess_forward_obstacles(
         g_n = float(np.mean(walkable_px[n_y1:n_y2, cx1:cx2][vm_n])) if np.any(vm_n) else 1.0
 
         w_mn = float(np.mean(water_px[m_y1:n_y2, cx1:cx2][vm_mn])) if np.any(vm_mn) else 0.0
+        w_n = float(np.mean(water_px[n_y1:n_y2, cx1:cx2][vm_n])) if np.any(vm_n) else 0.0
         s_u = float(np.mean(solid_obs_px[u_y1:u_y2, cx1:cx2][vm_u])) if np.any(vm_u) else 0.0
         s_m = float(np.mean(solid_obs_px[m_y1:m_y2, cx1:cx2][vm_m])) if np.any(vm_m) else 0.0
         s_n = float(np.mean(solid_obs_px[n_y1:n_y2, cx1:cx2][vm_n])) if np.any(vm_n) else 0.0
@@ -257,7 +263,7 @@ def assess_forward_obstacles(
         gy_m = float(np.mean(gy[m_y1:m_y2, cx1:cx2][vm_m])) if np.any(vm_m) else 1.0
         trunk_pen = 0.28 if (gx_m > 26.0 and gx_m > 1.25 * max(1.0, gy_m)) else 0.0
 
-        w_comb = max(w_mn, 0.90 * mm_w[idx])
+        w_comb = max(0.35 * w_mn + 0.65 * w_n, 0.90 * mm_w[idx])
         water_scores.append(w_comb)
 
         is_wall = (

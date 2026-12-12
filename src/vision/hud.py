@@ -30,8 +30,17 @@ def estimate_hp_ratio(frame_bgr: np.ndarray, hp_roi: dict[str, float]) -> float 
         return None
 
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    # LifeAfter green HP bar hue (~65-90 in OpenCV 0-179 scale, i.e., mint/emerald green)
-    green = (hsv[:, :, 0] >= 55) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] >= 75) & (hsv[:, :, 2] >= 90)
+    b = crop[:, :, 0].astype(np.int16)
+    g = crop[:, :, 1].astype(np.int16)
+    r = crop[:, :, 2].astype(np.int16)
+    # LifeAfter translucent emerald HP fill can appear paler/mint-shifted over bright sky/foliage
+    green = (
+        (hsv[:, :, 0] >= 46)
+        & (hsv[:, :, 0] <= 96)
+        & (hsv[:, :, 1] >= 42)
+        & (hsv[:, :, 2] >= 88)
+        & ((g - r) >= 8)
+    )
     # Dark bar track pixels (unfilled right part when HP < 100%)
     dark_track = (hsv[:, :, 2] <= 55) & (hsv[:, :, 1] <= 90)
 
