@@ -20,6 +20,7 @@ from src.common.io_utils import PROJECT_ROOT, imread_unicode
 from src.control.touch_harness import TouchHarness
 from src.vision.combat_and_trunk import (
     CombatState,
+    detect_chop_ready_axe,
     detect_combat_state,
     detect_persimmon_trunk_offset,
     detect_tree_banner,
@@ -251,6 +252,14 @@ class CoreVisionAndParserTests(unittest.TestCase):
         dark_neg = np.full((158, 336, 3), 12, dtype=np.uint8)
         self.assertFalse(detect_tree_banner(dark_neg, persimmon_only=False))
         self.assertFalse(detect_tree_banner(dark_neg, persimmon_only=True))
+
+        # Verify axe-highlight gate distinguishes ready-to-chop frames from too-far banner frames
+        canvas_pos = np.zeros((720, 1600, 3), dtype=np.uint8)
+        canvas_pos[int(0.36 * 720) : int(0.36 * 720) + 159, int(0.715 * 1600) : int(0.715 * 1600) + 272] = imread_unicode(ds / "iz_00032.png")
+        self.assertTrue(detect_chop_ready_axe(canvas_pos))
+        canvas_neg = np.zeros((720, 1600, 3), dtype=np.uint8)
+        canvas_neg[int(0.36 * 720) : int(0.36 * 720) + 159, int(0.715 * 1600) : int(0.715 * 1600) + 272] = imread_unicode(ds / "iz_00031.png")
+        self.assertFalse(detect_chop_ready_axe(canvas_neg))
 
     def test_detect_persimmon_trunk_offset(self) -> None:
         left_dx = detect_persimmon_trunk_offset(_make_synthetic_trunk_frame(0.35))

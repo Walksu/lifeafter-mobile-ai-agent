@@ -115,6 +115,32 @@ def detect_tree_banner(iz_bgr: np.ndarray, persimmon_only: bool = False) -> bool
     return abs(p_loc[1] - lvl_loc[1]) <= 8 and (p_loc[0] + 15) <= lvl_loc[0]
 
 
+def detect_chop_ready_axe(frame_bgr: np.ndarray, threshold: float = 0.68) -> bool:
+    """Detect the contextual white axe icon that highlights near (0.875, 0.485) when in true chop range."""
+    if frame_bgr is None or frame_bgr.size == 0:
+        return False
+    tmpl = _load_gray_template("axe_highlighted.png")
+    if tmpl is None:
+        return True
+    fh, fw = frame_bgr.shape[:2]
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
+    x1, x2 = max(0, int(0.80 * fw)), min(fw, int(0.95 * fw))
+    y1, y2 = max(0, int(0.40 * fh)), min(fh, int(0.58 * fh))
+    patch = gray[y1:y2, x1:x2]
+    if abs(fw - 1600) > 60 or abs(fh - 720) > 40:
+        tw = max(tmpl.shape[1], int(round(0.15 * 1600)))
+        th = max(tmpl.shape[0], int(round(0.18 * 720)))
+        patch = cv2.resize(patch, (tw, th), interpolation=cv2.INTER_AREA)
+    if patch.shape[0] < tmpl.shape[0] or patch.shape[1] < tmpl.shape[1]:
+        return False
+    res = cv2.matchTemplate(patch, tmpl, cv2.TM_CCOEFF_NORMED)
+    _, score, _, loc = cv2.minMaxLoc(res)
+    if float(score) < threshold:
+        return False
+    hit = patch[loc[1] : loc[1] + tmpl.shape[0], loc[0] : loc[0] + tmpl.shape[1]]
+    return _has_text_contrast(hit, min_ptp=28.0, min_std=7.0)
+
+
 def detect_persimmon_trunk_offset(frame_bgr: np.ndarray) -> float | None:
     """Estimate signed horizontal offset dx_norm in [-1.0, 1.0] to a tree trunk in forward corridor.
 

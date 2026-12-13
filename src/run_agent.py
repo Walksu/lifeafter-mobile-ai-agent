@@ -166,8 +166,8 @@ def main() -> int:
             if not session.stop_requested:
                 print(f"\n[agent] Reached duration={args.duration}s, stopping safely...")
                 session.stop_requested = True
-            # Wait gracefully up to 5s for CustomAction to exit cleanly without MaaTaskerPostStop crash
-            if (time.perf_counter() - t_run0) >= args.duration + 5.0:
+            # Wait gracefully up to 12s for CustomAction/VLM rescue to exit cleanly without MaaTaskerPostStop crash
+            if (time.perf_counter() - t_run0) >= args.duration + 12.0:
                 tasker.post_stop()
                 break
             continue

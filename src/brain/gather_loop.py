@@ -20,6 +20,7 @@ from src.control.touch_harness import TouchHarness
 from src.vision.combat_and_trunk import (
     CombatState,
     _has_secondary_gun_slot,
+    detect_chop_ready_axe,
     detect_combat_state,
     detect_persimmon_trunk_offset,
     detect_tree_banner,
@@ -547,14 +548,22 @@ class GatherLoopAction(CustomAction):
         persimmon_only: bool,
         gather_hold_ms: int,
     ) -> tuple[str, CombatState | None, np.ndarray | None]:
-        """Chop persimmon tree until banner disappears, using IBVS trunk re-centering between bursts."""
+        """Step close from the banner edge, then chop until banner/tree is felled."""
         gcfg = self.agent_cfg["gather"]
+        # Banner often appears at ~2.5m outer range; step forward ~0.45s into true melee reach (~1m)
+        touch.set_joystick(0.0, -0.55)
+        if self._sleep_interruptible(context, 0.42):
+            touch.stop_joystick()
+            return "NOT_FELLED", None, frame
         touch.stop_joystick()
-        time.sleep(0.08)
+        time.sleep(0.10)
+        if ctrl.post_screencap().wait().succeeded:
+            frame = ctrl.cached_image
+
         btn_key = "axe_button" if gcfg.get("chop_use_axe_button", False) else "fist_button"
         chop_btn = self.roi_cfg["rois"][btn_key]
-        taps = int(gcfg.get("chop_taps_per_burst", 4))
-        print(f"[GatherLoop] Persimmon banner detected! Tapping {btn_key} ({chop_btn['x']}, {chop_btn['y']})")
+        taps = max(6, int(gcfg.get("chop_taps_per_burst", 6)))
+        print(f"[GatherLoop] Persimmon chop! Tapping {btn_key} ({chop_btn['x']}, {chop_btn['y']}) x{taps}")
         imwrite_unicode(PROJECT_ROOT / "logs" / "live_last_event.png", frame)
 
         nudge_angles = [0.0, -14.0, 28.0]
@@ -573,9 +582,9 @@ class GatherLoopAction(CustomAction):
                 if self._should_stop(context):
                     break
                 touch.tap_norm(chop_btn["x"], chop_btn["y"], hold_ms=gather_hold_ms)
-                if self._sleep_interruptible(context, 0.26):
+                if self._sleep_interruptible(context, 0.35):
                     break
-            if self._sleep_interruptible(context, 0.18):
+            if self._sleep_interruptible(context, 0.25):
                 break
 
             if ctrl.post_screencap().wait().succeeded:
@@ -594,6 +603,7 @@ class GatherLoopAction(CustomAction):
                     return "COMBAT", c_state, cur_frame
                 iz_chk, _ = crop_norm_roi(cur_frame, self.roi_cfg["rois"]["interact_zone"])
                 if not detect_tree_banner(iz_chk, persimmon_only=persimmon_only):
+                    imwrite_unicode(PROJECT_ROOT / "logs" / "live_chop_after.png", cur_frame)
                     print(f"[GatherLoop] Tree felled on burst #{attempt + 1}!")
                     return "FELLED", None, cur_frame
 
@@ -742,9 +752,13 @@ class GatherLoopAction(CustomAction):
                         anchor_mm = None
                         continue
 
-                # 2b) Check choppable tree/rock banner ('柿子树 等级') -> tap fist/axe until tree falls
+                # 2b) Check choppable tree/rock banner ('柿子树 等级') -> step into melee reach & chop
                 persimmon_only = bool(gcfg.get("persimmon_only", False))
-                if gcfg.get("enable_tree_chop", True) and detect_tree_banner(iz_crop, persimmon_only=persimmon_only):
+                has_tree_banner = bool(
+                    gcfg.get("enable_tree_chop", True)
+                    and detect_tree_banner(iz_crop, persimmon_only=persimmon_only)
+                )
+                if has_tree_banner:
                     chop_res, chop_combat, chop_frame = self._chop_tree_burst(
                         context, ctrl, touch, frame, hp_history, hp_critical_thres, persimmon_only, gather_hold_ms
                     )

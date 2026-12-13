@@ -20,13 +20,13 @@ rois:
 
   # Main fist/attack button (automatically chops/mines when aiming at trees/rocks)
   fist_button:
-    x: 0.840
-    y: 0.720
+    x: 0.828
+    y: 0.742
 
   # Secondary quick-axe/tool button that lights up beside '等级 1' banners
   axe_button:
-    x: 0.855
-    y: 0.505
+    x: 0.875
+    y: 0.485
 
   # Jump / climb button on bottom-right
   jump_button:
