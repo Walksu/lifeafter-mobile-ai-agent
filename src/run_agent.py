@@ -62,7 +62,6 @@ def main() -> int:
     fallback_chain = (
         MaaAdbScreencapMethodEnum.MinicapStream,
         MaaAdbScreencapMethodEnum.MinicapDirect,
-        MaaAdbScreencapMethodEnum.MinicapDirect,
         MaaAdbScreencapMethodEnum.RawWithGzip,
     )
     for sc_method in fallback_chain:

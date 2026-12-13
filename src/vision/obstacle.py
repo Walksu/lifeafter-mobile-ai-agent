@@ -86,7 +86,7 @@ def _viewport_layout(
     cy_chat1 = max(0, int(round((0.61 - _VP_Y1) / span_y * vp_h)))
     valid[cy_chat1:, cx_chat1:cx_chat2] = False
 
-    ay1 = max(0, int(round((0.22 - _VP_Y1) / span_y * vp_w)))
+    ay1 = max(0, int(round((0.22 - _VP_Y1) / span_y * vp_h)))
     ay2 = min(vp_h, int(round((0.28 - _VP_Y1) / span_y * vp_h)))
     valid[ay1:ay2, :] = False
 

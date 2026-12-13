@@ -7,10 +7,10 @@
 - **通信与多指执行层（MaaFramework + MinicapStream + Maatouch）**
   - 针对安卓真机显式启用 `MinicapStream` 低延迟抓帧（OPPO A96 5G 实测约 41–102 ms/帧，相比框架默认抓图提速 7 倍以上）。
   - `TouchHarness`（[src/control/touch_harness.py](src/control/touch_harness.py)）通过 `contact=0` / `contact=1` 槽位隔离实现左手三段式动态摇杆与右手阻尼转视角并发控制，并在退出或异常时自动全槽位抬起。
-- **快系统 System 1（[src/brain/gather_loop.py](src/brain/gather_loop.py)）**
-  - **小地图朝向解算与防卡死**（[src/vision/minimap.py](src/vision/minimap.py)）：基于 `±45°` 时间连续性局部窗口加速（约 1.1 ms/帧，失败自动全角度兜底），结合固定北向小地图地形环 MAD 检测真位移（免受原地转视角欺骗）。
-  - **小地图资源识别**（[src/vision/yolo_openvino.py](src/vision/yolo_openvino.py)）：基于 `YOLOv8n` 训练并导出 OpenVINO IR，支持 Intel Arc GPU / CPU 推理（Arc B580 实测约 2.56 ms/帧）。
-  - **双模式采集与受击避险**（[src/vision/hud.py](src/vision/hud.py)）：区分「带 `采集` 按钮的草本/果实」与「`等级` 横幅 + 拳头/斧头键砍伐的树木/矿石（支持 `persimmon_only` 仅采柿子树）」；实时监测左上角血条骤降，受击时立即打断读条并转向疾跑脱战。
+- **快系统 System 1（[src/brain/gather_loop.py](src/brain/gather_loop.py) 调度层 + 3 个职责模块）**
+  - **寻路与防绕圈（[src/brain/navigator.py](src/brain/navigator.py)）**：结合 `YOLOv8n` + 遮挡/残缺柿子检测、水路射线穿透与 25s 阻塞扇区记忆、宽幅脱离漫游（[src/vision/minimap.py](src/vision/minimap.py)、[src/vision/obstacle.py](src/vision/obstacle.py)）。
+  - **近距对准与砍伐（[src/brain/harvester.py](src/brain/harvester.py)）**：`dist <= 14px` 细粒度 IBVS 树干对焦、横幅触发后先垫步贴近并校验 `detect_chop_ready_axe`（[src/vision/combat_and_trunk.py](src/vision/combat_and_trunk.py)），支持「草本 `采集`」与「`柿子树` 砍伐」双模式。
+  - **主动战斗与血量避险（[src/brain/combat.py](src/brain/combat.py)）**：结合左上角血条骤降（[src/vision/hud.py](src/vision/hud.py)）、边缘红闪与小地图红叉威胁，自动切枪/切刀走位反击并在低血量时疾跑脱战。
 - **确定性 2D 弹窗前置分流 + 慢系统 System 2（[src/brain/dialog_triage.py](src/brain/dialog_triage.py)、[src/brain/slow_vlm.py](src/brain/slow_vlm.py)、[src/brain/vlm_rescue.py](src/brain/vlm_rescue.py)）**
   - 异常退出先经过 `CheckKnownDialogs` 匹配已知 2D 弹窗模板（`assets/templates/dialogs/` 满包/复活/重连/关闭），未命中再进 `SlowVlmRescue`。
   - 支持本地 7B 量化 VLM（如 12GB Arc B580 跑 `ui-tars-1.5-7b`）原生 `Action: click/drag/press_back` 语法及 JSON 兜底，并将每次救援后的 0.55s 帧变化率与来源（VLM / 确定性绕障）记录到 `logs/rescue_metrics.jsonl`。
@@ -26,6 +26,16 @@
 │   ├── device.yaml                    # 真机通道与实测视角灵敏度 (px_per_deg)
 │   └── game_roi.yaml                  # 归一化屏幕 ROI 坐标
 ├── src/
+│   ├── brain/                         # 快/慢双系统决策层
+│   │   ├── gather_loop.py             # System-1 状态调度主循环
+│   │   ├── navigator.py               # 小地图寻路、阻塞扇区记忆与主动避障
+│   │   ├── harvester.py               # 近距 IBVS 对焦、采摘与砍伐
+│   │   ├── combat.py                  # 遇怪切武器反击与低血量脱战
+│   │   ├── dialog_triage.py           # 确定性 2D 弹窗分流
+│   │   ├── slow_vlm.py                # 本地 VLM 客户端与动作解析
+│   │   └── vlm_rescue.py              # System-2 脱困与确定性绕障兜底
+│   ├── control/touch_harness.py       # 双指隔离动态摇杆与 IBVS 视角控制
+│   ├── vision/                        # 小地图、障碍、HUD 血条、战斗与树干感知
 │   ├── probe_device.py                # 真机连接、各截图通道延迟基线与双指测试
 │   ├── calibrate_roi.py               # ROI 叠框可视化校验
 │   ├── calibrate_camera.py            # 视角灵敏度 (px/deg) 自动标定

@@ -260,6 +260,8 @@ class CoreVisionAndParserTests(unittest.TestCase):
         canvas_neg = np.zeros((720, 1600, 3), dtype=np.uint8)
         canvas_neg[int(0.36 * 720) : int(0.36 * 720) + 159, int(0.715 * 1600) : int(0.715 * 1600) + 272] = imread_unicode(ds / "iz_00031.png")
         self.assertFalse(detect_chop_ready_axe(canvas_neg))
+        with patch("src.vision.combat_and_trunk._load_gray_template", return_value=None):
+            self.assertFalse(detect_chop_ready_axe(canvas_pos))
 
     def test_detect_persimmon_trunk_offset(self) -> None:
         left_dx = detect_persimmon_trunk_offset(_make_synthetic_trunk_frame(0.35))
@@ -300,6 +302,13 @@ class CoreVisionAndParserTests(unittest.TestCase):
         ledge_obs = assess_forward_obstacles(ledge, None, None)
         self.assertTrue(ledge_obs.should_jump)
         self.assertTrue(ledge_obs.center_blocked)
+
+        # Server announcement banner across y in [0.22..0.28] must be masked out (ay1 < ay2)
+        open_walk = np.full((720, 1600, 3), (45, 115, 160), dtype=np.uint8)
+        open_walk[: int(0.34 * 720), :] = (185, 175, 160)
+        open_walk[int(0.22 * 720) : int(0.28 * 720), :] = (25, 25, 25)
+        banner_obs = assess_forward_obstacles(open_walk, None, None)
+        self.assertFalse(banner_obs.cliff_or_wall)
 
         # Synthetic parked yellow SUV blocking center
         suv = np.full((720, 1600, 3), (45, 115, 160), dtype=np.uint8)

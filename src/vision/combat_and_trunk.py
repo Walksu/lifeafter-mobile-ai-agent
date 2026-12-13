@@ -121,7 +121,7 @@ def detect_chop_ready_axe(frame_bgr: np.ndarray, threshold: float = 0.68) -> boo
         return False
     tmpl = _load_gray_template("axe_highlighted.png")
     if tmpl is None:
-        return True
+        return False
     fh, fw = frame_bgr.shape[:2]
     gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
     x1, x2 = max(0, int(0.80 * fw)), min(fw, int(0.95 * fw))
@@ -324,7 +324,7 @@ def _match_hud_weapon(
     return _has_text_contrast(hit_patch, min_ptp=22.0, min_std=6.0)
 
 
-def _has_secondary_gun_slot(frame_bgr: np.ndarray) -> bool:
+def has_secondary_gun_slot(frame_bgr: np.ndarray) -> bool:
     """Check whether the quick-swap gun slot (~0.915, 0.505) holds a gun rather than an empty crosshair."""
     h, w = frame_bgr.shape[:2]
     x1, x2 = int(0.885 * w), int(0.945 * w)
@@ -342,6 +342,9 @@ def _has_secondary_gun_slot(frame_bgr: np.ndarray) -> bool:
     return ammo_contrast >= 55.0
 
 
+_has_secondary_gun_slot = has_secondary_gun_slot
+
+
 def _detect_prefer_weapon(frame_bgr: np.ndarray) -> str:
     gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
     fist_slot = _match_hud_weapon(gray, "hud_fist_slot.png", (0.84, 0.295, 0.955, 0.408), min_score=0.72)
@@ -349,7 +352,7 @@ def _detect_prefer_weapon(frame_bgr: np.ndarray) -> str:
     has_gun_btn = _match_hud_weapon(gray, "hud_gun_btn.png", (0.76, 0.30, 0.84, 0.42), min_score=0.72)
     has_knife_btn = _match_hud_weapon(gray, "hud_knife_btn.png", (0.70, 0.80, 0.78, 0.91), min_score=0.72)
 
-    if has_gun_btn and _has_secondary_gun_slot(frame_bgr):
+    if has_gun_btn and has_secondary_gun_slot(frame_bgr):
         return "gun"
     if knife_atk and not fist_slot:
         return "knife"
